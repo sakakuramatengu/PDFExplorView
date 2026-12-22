@@ -12,6 +12,9 @@ struct PageJump: Equatable {
 struct PDFReaderView: View {
     let item: ReaderItem
     let values: DisplayValues
+    let isFavorite: Bool
+    let favoriteBusy: Bool
+    let onFavorite: () -> Void
     let onClose: () -> Void
     let onPage: (Int) -> Void
 
@@ -27,9 +30,12 @@ struct PDFReaderView: View {
     @State private var showJump = false
     @State private var pageText = ""
 
-    init(item: ReaderItem, values: DisplayValues, onClose: @escaping () -> Void, onPage: @escaping (Int) -> Void) {
+    init(item: ReaderItem, values: DisplayValues, isFavorite: Bool, favoriteBusy: Bool, onFavorite: @escaping () -> Void, onClose: @escaping () -> Void, onPage: @escaping (Int) -> Void) {
         self.item = item
         self.values = values
+        self.isFavorite = isFavorite
+        self.favoriteBusy = favoriteBusy
+        self.onFavorite = onFavorite
         self.onClose = onClose
         self.onPage = onPage
         _currentPage = State(initialValue: item.initialPage)
@@ -105,6 +111,10 @@ struct PDFReaderView: View {
                                     Button(option.title) { jump = nil; mode = option }
                                 }
                             } label: { Image(systemName: "book") }
+                            Spacer()
+                            Button(action: onFavorite) {
+                                Image(systemName: isFavorite ? "star.fill" : "star").foregroundStyle(isFavorite ? Color.orange : Color.accentColor)
+                            }.disabled(favoriteBusy).accessibilityLabel(isFavorite ? "お気に入りを解除" : "お気に入りに登録")
                             Spacer()
                             Button { pageText = String(currentPage + 1); showJump = true } label: { Image(systemName: "magnifyingglass") }
                                 .accessibilityLabel("ページ移動")

@@ -89,7 +89,7 @@ struct SettingsScreen: View {
                             .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
                         VStack(alignment: .leading, spacing: 3) {
                             Text("PDFExplorView").font(.headline)
-                            Text("Ver " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2"))
+                            Text("Ver " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -152,6 +152,10 @@ struct SettingsScreen: View {
                     }
                 }
                 Section("データ管理") {
+                    NavigationLink("閲覧状況集計") {
+                        ReadingStatsScreen(store: store, initialFolder: nil)
+                    }.disabled(store.rootName == nil)
+                    LabeledContent("お気に入り", value: "\(store.favorites.count)件")
                     LabeledContent("閲覧履歴", value: "\(store.viewedRecords.count)件")
                     Button("表紙・冊数キャッシュを更新") { store.reload() }.disabled(store.isBusy || store.rootName == nil)
                 }

@@ -5,6 +5,7 @@ private struct BrowserRow: Identifiable {
     let entry: FolderEntry
     let record: ReadingRecord?
     let latest: Date?
+    var favorite: FavoriteRecord? = nil
     var id: URL { entry.url }
 }
 
@@ -22,8 +23,19 @@ struct BrowserScreen: View {
     @Binding var query: String
     @Binding var filter: String
     let isHistory: Bool
+    let isFavorites: Bool
     let chooseRoot: () -> Void
     let openLocation: (ReadingRecord) -> Void
+    let openFolder: (FolderEntry, Bool) -> Void
+    @State private var batch: BatchMark?
+    @State private var statsEntry: FolderEntry?
+    @AppStorage("pdfexplorview.favoriteSort.v1") private var favoriteSort = "added"
+    private var isBrowse: Bool { !isHistory && !isFavorites }
+    private struct BatchMark: Identifiable {
+        let id = UUID()
+        let entry: FolderEntry
+        let state: ReadStatus
+    }
     @State private var results: [FolderEntry] = []
     @State private var searching = false
     @State private var showListSettings = false
@@ -34,7 +46,12 @@ struct BrowserScreen: View {
     @AppStorage("pdfexplorview.scrollAnchors.v1") private var anchorsData = Data()
 
     private var config: DisplayValues { settings.values }
-    private var contextKey: String { isHistory ? "history/" + store.currentFolderKey.components(separatedBy: "/").first! : "browse/" + store.currentFolderKey }
+    private var contextKey: String {
+        let rootKey = store.currentFolderKey.components(separatedBy: "/").first ?? ""
+        if isHistory { return "history/" + rootKey }
+        if isFavorites { return "favorite/" + rootKey }
+        return "browse/" + store.currentFolderKey
+    }
     private var searchKey: String { store.currentFolderKey + "|" + query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var rows: [BrowserRow] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -44,6 +61,25 @@ struct BrowserScreen: View {
                 (text.isEmpty || (record.name + " " + record.parentName).localizedCaseInsensitiveContains(text))
             }.compactMap { record in
                 store.entry(for: record).map { BrowserRow(entry: $0, record: record, latest: record.viewedAt) }
+            }
+        }
+        if isFavorites {
+            let list = store.favorites.filter { item in
+                (filter == "all" || (filter == "folder" ? item.isFolder : !item.isFolder)) &&
+                (text.isEmpty || (item.name + " " + item.parentName).localizedCaseInsensitiveContains(text))
+            }.compactMap { item -> BrowserRow? in
+                guard let entry = store.entry(for: item) else { return nil }
+                return BrowserRow(entry: entry, record: store.record(for: entry), latest: store.lastViewed(for: entry), favorite: item)
+            }
+            return list.sorted { a, b in
+                if favoriteSort == "added", let ad = a.favorite?.addedAt, let bd = b.favorite?.addedAt, ad != bd { return ad > bd }
+                if favoriteSort == "date" {
+                    let ad = a.latest ?? .distantPast, bd = b.latest ?? .distantPast
+                    if ad != bd { return ad > bd }
+                }
+                if a.entry.isFolder != b.entry.isFolder { return a.entry.isFolder }
+                let order = a.entry.name.localizedStandardCompare(b.entry.name)
+                return order == .orderedSame ? a.entry.url.absoluteString < b.entry.url.absoluteString : order == .orderedAscending
             }
         }
         let items = text.isEmpty ? store.entries : results
@@ -72,6 +108,14 @@ struct BrowserScreen: View {
                         Text("既読").tag("read")
                     }.pickerStyle(.segmented).padding(.horizontal, 12).padding(.bottom, 6)
                 }
+                if isFavorites {
+                    Picker("お気に入り種類", selection: $filter) {
+                        Text("すべて").tag("all")
+                        Text("フォルダ").tag("folder")
+                        Text("ファイル").tag("file")
+                    }.pickerStyle(.segmented).padding(.horizontal, 12).padding(.bottom, 6)
+                    if store.favoritesBusy { HStack { ProgressView().scaleEffect(0.75); Text("お気に入りを確認中…").font(.caption) }.padding(5) }
+                }
                 if store.rootName == nil && !store.isBusy {
                     Spacer()
                     Button(action: chooseRoot) { Label("ルートフォルダを選択", systemImage: "folder.badge.plus") }.buttonStyle(.borderedProminent)
@@ -85,8 +129,21 @@ struct BrowserScreen: View {
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { showListSettings = false } } }
                 }
             }
+            .sheet(item: $statsEntry) { entry in
+                NavigationStack {
+                    ReadingStatsScreen(store: store, initialFolder: entry)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { statsEntry = nil } } }
+                }
+            }
+            .alert(item: $batch) { request in
+                Alert(title: Text("フォルダ内を一括\(request.state.title)化"),
+                      message: Text("「\(request.entry.name)」内のPDFを、サブフォルダも含めてすべて\(request.state.title)にします。" + (request.state == .unread ? "\n保存ページは先頭に戻ります。" : "") + "\nPDF本体は変更しません。"),
+                      primaryButton: .destructive(Text("実行")) { store.markFolder(request.entry, as: request.state) },
+                      secondaryButton: .cancel(Text("キャンセル")))
+            }
+            .onAppear { if isFavorites { store.refreshFavorites() } }
             .task(id: searchKey) {
-                guard !isHistory else { return }
+                guard isBrowse else { return }
                 let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 if q.isEmpty { results = []; searching = false; return }
                 results = []; searching = true
@@ -103,7 +160,7 @@ struct BrowserScreen: View {
     private var header: some View {
         VStack(spacing: 7) {
             HStack(spacing: 10) {
-                if !isHistory {
+                if isBrowse {
                     Button { query = ""; store.goUp() } label: { Image(systemName: "chevron.left").frame(width: 20, height: 28) }
                         .disabled(store.path.count <= 1 || store.isBusy).accessibilityLabel("戻る")
                     Button { query = ""; store.goForward() } label: { Image(systemName: "chevron.right").frame(width: 20, height: 28) }
@@ -120,7 +177,7 @@ struct BrowserScreen: View {
                         }.foregroundStyle(Color.primary)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    Text("閲覧履歴").font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(isFavorites ? "お気に入り" : "閲覧履歴").font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Button {
                     if isHistory { settings.values.detail.toggle() } else { settings.values.count.toggle() }
@@ -136,23 +193,43 @@ struct BrowserScreen: View {
                     Image(systemName: config.layout == .list ? "square.grid.2x2" : "list.bullet").font(.body)
                 }.accessibilityLabel("表示切替")
                 Menu {
-                    if !isHistory {
+                    if isFavorites {
+                        Picker("並び替え", selection: $favoriteSort) {
+                            Text("登録日時順").tag("added")
+                            Text("名前順").tag("name")
+                            Text("最終閲覧日時順").tag("date")
+                        }
+                    }
+                    if isBrowse {
                         Picker("並び替え", selection: $settings.values.sort) {
                             ForEach(BrowseSort.allCases) { Text($0.title).tag($0) }
                         }
+                    }
+                    if !isHistory {
                         Toggle("フォルダ閲覧日時", isOn: $settings.values.folderDate)
                         Toggle("PDF閲覧日時", isOn: $settings.values.fileDate)
+                    }
+                    if isBrowse, let folder = store.currentFolderEntry {
+                        Divider()
+                        if store.path.count > 1 {
+                            Button(store.favorite(for: folder) == nil ? "このフォルダをお気に入りに登録" : "このフォルダのお気に入りを解除") {
+                                store.toggleFavorite(folder)
+                            }.disabled(store.favoritesBusy || store.isBusy)
+                        }
+                        Button("このフォルダの閲覧状況") { statsEntry = folder }
+                        Button("このフォルダを既読にする") { batch = BatchMark(entry: folder, state: .read) }.disabled(store.isBusy)
+                        Button("このフォルダを未読にする") { batch = BatchMark(entry: folder, state: .unread) }.disabled(store.isBusy)
                     }
                     Picker("表紙の列数", selection: $settings.values.columns) {
                         ForEach(3...6, id: \.self) { Text("\($0)列").tag($0) }
                     }
-                    Button("一覧を更新") { store.reload() }.disabled(store.isBusy || store.rootName == nil)
+                    Button("一覧を更新") { if isFavorites { store.refreshFavorites() } else { store.reload() } }.disabled(store.isBusy || store.rootName == nil)
                     Button("表示項目の設定") { showListSettings = true }
                 } label: { Image(systemName: "ellipsis.circle").font(.title3) }
             }.padding(.horizontal, 12)
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField(isHistory ? "閲覧履歴を検索" : "検索", text: $query)
+                TextField(isHistory ? "閲覧履歴を検索" : isFavorites ? "お気に入りを検索" : "検索", text: $query)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 if !query.isEmpty {
                     Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
@@ -170,12 +247,13 @@ struct BrowserScreen: View {
                 Text("\(items.count)件" + (isHistory ? "" : " ・ \(items.filter { $0.entry.isFolder }.count)フォルダ"))
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if searching && !isHistory { ProgressView().scaleEffect(0.7) }
+                if !isFavorites && store.favoritesBusy { ProgressView().scaleEffect(0.7).accessibilityLabel("お気に入り処理中") }
+                if searching && isBrowse { ProgressView().scaleEffect(0.7) }
             }.padding(.horizontal, 14).padding(.vertical, 4)
             ScrollViewReader { proxy in
                 ScrollView {
                     if items.isEmpty && !store.isBusy && !searching {
-                        Text("項目がありません").foregroundStyle(.secondary).padding(.top, 40)
+                        Text(isFavorites && store.favorites.isEmpty ? "長押しメニューからお気に入りを登録できます。" : "項目がありません").foregroundStyle(.secondary).padding(.top, 40)
                     }
                     if config.layout == .cover {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: min(6, max(3, config.columns))), alignment: .leading, spacing: config.compact ? 5 : 10) {
@@ -195,6 +273,8 @@ struct BrowserScreen: View {
                 .onChange(of: config.layout) { _ in resetPosition() }
                 .onChange(of: config.columns) { _ in resetPosition() }
                 .onChange(of: config.sort) { _ in resetPosition() }
+                .onChange(of: favoriteSort) { _ in resetPosition() }
+                .onChange(of: filter) { _ in resetPosition() }
                 .onChange(of: query) { _ in resetPosition() }
                 .onChange(of: store.isBusy) { busy in if !busy { resetPosition() } }
                 .task(id: restoreToken) {
@@ -234,24 +314,41 @@ struct BrowserScreen: View {
     }
 
     private func cell(_ row: BrowserRow, grid: Bool) -> some View {
-        BrowserCell(store: store, row: row, config: config, grid: grid, isHistory: isHistory) {
+        let missing = row.favorite.map { store.missingFavorites.contains($0.id) } ?? false
+        return BrowserCell(store: store, row: row, config: config, grid: grid, isHistory: isHistory, missing: missing) {
+            guard !missing else { store.errorMessage = "保存場所を確認できません。お気に入り一覧を更新してください。"; return }
+            guard !isFavorites || !store.favoritesBusy else { return }
             if row.entry.isFolder {
                 query = ""
-                store.enter(row.entry)
+                if isFavorites { openFolder(row.entry, false) }
+                else { store.enter(row.entry) }
             } else if let record = row.record, isHistory {
                 store.openHistory(record.relativePath)
             } else { store.openPDF(row.entry) }
         }
         .disabled(store.isBusy)
         .contextMenu {
-            if row.entry.isFolder {
-                Button("フォルダを開く") { query = ""; store.enter(row.entry) }
-            } else {
-                Button("既読にする") { store.mark(row.entry, as: .read) }
-                Button("未読にする") { store.mark(row.entry, as: .unread) }
-                if let record = row.record, isHistory {
-                    Button("保存先フォルダを開く") { openLocation(record) }
+            if !missing && (!isFavorites || !store.favoritesBusy) {
+                if row.entry.isFolder {
+                    Button("フォルダを開く") { query = ""; if isFavorites { openFolder(row.entry, false) } else { store.enter(row.entry) } }
+                    Button("閲覧状況集計") { statsEntry = row.entry }
+                    Button("既読にする（配下すべて）") { batch = BatchMark(entry: row.entry, state: .read) }
+                    Button("未読にする（配下すべて）") { batch = BatchMark(entry: row.entry, state: .unread) }
+                } else {
+                    Button("既読にする") { store.mark(row.entry, as: .read) }
+                    Button("未読にする") { store.mark(row.entry, as: .unread) }
+                    if let record = row.record, isHistory {
+                        Button("保存先フォルダを開く") { openLocation(record) }
+                    } else if isFavorites {
+                        Button("保存先フォルダを開く") { openFolder(row.entry, true) }
+                    }
                 }
+            }
+            if let favorite = row.favorite ?? store.favorite(for: row.entry) {
+                Button { store.removeFavorite(favorite) } label: { Label("お気に入りを解除", systemImage: "star.slash") }
+            } else {
+                Button { store.toggleFavorite(row.entry) } label: { Label("お気に入りに登録", systemImage: "star") }
+                    .disabled(store.favoritesBusy)
             }
         }
         .id(row.id.absoluteString)
@@ -268,6 +365,7 @@ private struct BrowserCell: View {
     let config: DisplayValues
     let grid: Bool
     let isHistory: Bool
+    let missing: Bool
     let open: () -> Void
     @State private var image: UIImage?
     @State private var count: Int?
@@ -313,14 +411,14 @@ private struct BrowserCell: View {
             }
         }
         .zIndex(showingName ? 10 : 0)
-        .task(id: entry.url.absoluteString + store.assetRevision.uuidString + String(grid)) {
+        .task(id: entry.url.absoluteString + store.assetRevision.uuidString + String(grid) + String(missing)) {
             image = nil
-            if grid || !entry.isFolder { image = await store.thumbnail(for: entry) }
+            if !missing && (grid || !entry.isFolder) { image = await store.thumbnail(for: entry) }
         }
-        .task(id: entry.url.absoluteString + store.assetRevision.uuidString + String(config.count)) {
+        .task(id: entry.url.absoluteString + store.assetRevision.uuidString + String(config.count) + String(missing)) {
             count = nil
             countFinished = false
-            if config.count && entry.isFolder {
+            if !missing && config.count && entry.isFolder {
                 let result = await store.count(for: entry)
                 if !Task.isCancelled { count = result; countFinished = true }
             }
@@ -345,6 +443,13 @@ private struct BrowserCell: View {
                     .foregroundStyle(entry.isFolder ? Color.accentColor : Color.secondary)
             }
         }.clipped()
+        .overlay(alignment: .topTrailing) {
+            if store.favorite(for: entry) != nil {
+                Image(systemName: "star.fill").font(.system(size: grid ? 12 : 10))
+                    .foregroundStyle(.orange).padding(3)
+                    .background(.regularMaterial, in: Circle())
+            }
+        }
     }
     private var titleLine: some View {
         HStack(spacing: 2) {
@@ -369,7 +474,9 @@ private struct BrowserCell: View {
     }
     private var metadata: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if isHistory, let record = row.record {
+            if missing {
+                Text("保存場所を確認できません").foregroundStyle(.orange).lineLimit(2)
+            } else if isHistory, let record = row.record {
                 Text(record.name + " ・ " + dateText(record.viewedAt)).lineLimit(1)
                     .onTapGesture(perform: open)
                 if config.detail {
@@ -380,7 +487,9 @@ private struct BrowserCell: View {
             } else if entry.isFolder {
                 if config.count { Text(count.map { "\($0)冊" } ?? (countFinished ? "—冊" : "…冊")).lineLimit(1) }
                 if config.folderDate, let date = row.latest { Text(dateText(date)).lineLimit(1) }
+                if let favorite = row.favorite, !favorite.parentName.isEmpty { Text(favorite.parentName).lineLimit(1) }
             } else {
+                if let favorite = row.favorite, !favorite.parentName.isEmpty { Text(favorite.parentName).lineLimit(1) }
                 let state = row.record?.status ?? .unread
                 let sizeText = entry.byteSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
                 if config.fileDate || (config.size && sizeText != nil) {

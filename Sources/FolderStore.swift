@@ -125,6 +125,210 @@ final class FolderStore: ObservableObject {
     @Published private(set) var readingHistory = RootReadingHistory()
     @Published private(set) var forwardPaths: [[URL]] = []
     @Published private(set) var assetRevision = UUID()
+    @Published private(set) var favoritesBusy = false
+    @Published private(set) var missingFavorites: Set<UUID> = []
+    @Published private(set) var inventory: LibraryInventory?
+    @Published private(set) var inventoryBusy = false
+    @Published private(set) var inventoryError: String?
+    @Published var actionMessage: String?
+    private let favoriteIO = DispatchQueue(label: "PDFExplorView.favorites", qos: .utility)
+    private let inventoryIO = DispatchQueue(label: "PDFExplorView.inventory", qos: .utility)
+
+    var favorites: [FavoriteRecord] { readingHistory.favorites ?? [] }
+    var currentFolderEntry: FolderEntry? { path.last.map { FolderEntry(url: $0, isFolder: true) } }
+
+    func relativePath(for entry: FolderEntry) -> String? {
+        relativeComponents(for: entry.url)?.joined(separator: "/")
+    }
+
+    func favorite(for entry: FolderEntry) -> FavoriteRecord? {
+        guard let relative = relativePath(for: entry) else { return nil }
+        return favorites.first { $0.relativePath == relative && $0.isFolder == entry.isFolder }
+    }
+    func favorite(forPDF relative: String) -> FavoriteRecord? {
+        favorites.first { !$0.isFolder && $0.relativePath == relative }
+    }
+    func entry(for favorite: FavoriteRecord) -> FolderEntry? {
+        let parts = favorite.relativePath.components(separatedBy: "/")
+        guard !favorite.relativePath.isEmpty,
+              let folderPath = pathForFolder(favorite.isFolder ? parts : Array(parts.dropLast())),
+              let parent = folderPath.last else { return nil }
+        if favorite.isFolder { return FolderEntry(url: parent, isFolder: true) }
+        guard RelativePDFPath.components(favorite.relativePath) != nil, let name = parts.last else { return nil }
+        return FolderEntry(url: parent.appendingPathComponent(name), isFolder: false, byteSize: favorite.byteSize)
+    }
+
+    func removeFavorite(_ favorite: FavoriteRecord) {
+        readingHistory.favorites = favorites.filter { $0.id != favorite.id }
+        missingFavorites.remove(favorite.id)
+        saveHistory()
+    }
+
+    func toggleFavorite(_ entry: FolderEntry) {
+        guard let access = root, let identity = rootIdentity, let relative = relativePath(for: entry), !relative.isEmpty else { return }
+        if let existing = favorite(for: entry) { removeFavorite(existing); return }
+        guard !favoritesBusy else { return }
+        favoritesBusy = true
+        favoriteIO.async {
+            let result = Result { try LibraryFiles.register(relative, root: access.url, folder: entry.isFolder) }
+            DispatchQueue.main.async {
+                guard self.rootIdentity == identity, self.root === access else { return }
+                self.favoritesBusy = false
+                switch result {
+                case .success(let item):
+                    if self.favorite(for: entry) == nil {
+                        self.readingHistory.favorites = self.favorites + [item]
+                        self.saveHistory()
+                    }
+                case .failure(let error): self.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func toggleReaderFavorite(_ item: ReaderItem) {
+        guard reader?.id == item.id, let parts = RelativePDFPath.components(item.relativePath),
+              let name = parts.last, let parent = pathForFolder(Array(parts.dropLast()))?.last else { return }
+        toggleFavorite(FolderEntry(url: parent.appendingPathComponent(name), isFolder: false))
+    }
+
+    func refreshFavorites() {
+        guard !favoritesBusy, reader == nil, let access = root, let identity = rootIdentity, !favorites.isEmpty else { return }
+        let snapshot = favorites
+        favoritesBusy = true
+        favoriteIO.async {
+            let direct = LibraryFiles.resolve(snapshot, root: access.url, inventory: nil)
+            let unresolved = direct.filter { $0.found == nil }.map { $0.original }
+            let recovered: [FavoriteResolution]
+            if !unresolved.isEmpty, let scan = try? LibraryFiles.scan(access.url) {
+                recovered = LibraryFiles.resolve(unresolved, root: access.url, inventory: scan)
+            } else { recovered = [] }
+            let recovery = Dictionary(uniqueKeysWithValues: recovered.map { ($0.original.id, $0) })
+            let resolved = direct.map { recovery[$0.original.id] ?? $0 }
+            DispatchQueue.main.async {
+                guard self.rootIdentity == identity, self.root === access else { return }
+                self.favoritesBusy = false
+                var next = self.favorites
+                var changed = false
+                var missing = self.missingFavorites
+                // Folder relocations first so child PDF paths and history can follow.
+                for result in resolved.sorted(by: { $0.original.isFolder && !$1.original.isFolder }) {
+                    guard let index = next.firstIndex(where: { $0.id == result.original.id && $0 == result.original }) else { continue }
+                    if let found = result.found {
+                        // Do not migrate a record while its reader is active.
+                        guard self.reader == nil || found.relativePath == result.original.relativePath else { continue }
+                        missing.remove(found.id)
+                        if found != result.original {
+                            if let duplicate = next.firstIndex(where: { $0.id != found.id && $0.relativePath == found.relativePath && $0.isFolder == found.isFolder }) {
+                                if duplicate != index {
+                                    next.remove(at: index)
+                                    changed = true
+                                }
+                            } else {
+                                next[index] = found
+                                changed = true
+                            }
+                            self.readingHistory.relocate(from: result.original.relativePath, to: found.relativePath, folder: found.isFolder)
+                        }
+                    } else { missing.insert(result.original.id) }
+                }
+                self.missingFavorites = missing.intersection(Set(next.map { $0.id }))
+                if changed {
+                    self.readingHistory.favorites = next
+                    self.saveHistory()
+                    BrowserAssets.clear()
+                    self.assetRevision = UUID()
+                }
+            }
+        }
+    }
+
+    func showParent(of entry: FolderEntry) {
+        guard let parts = relativeComponents(for: entry.url), !parts.isEmpty,
+              let newPath = pathForFolder(Array(parts.dropLast())) else { return }
+        forwardPaths.removeAll()
+        load(newPath)
+    }
+
+    func markFolder(_ entry: FolderEntry, as state: ReadStatus) {
+        guard entry.isFolder, !isBusy, reader == nil, let access = root, let relative = relativePath(for: entry) else { return }
+        isBusy = true
+        io.async {
+            let result = Result { () throws -> [String] in
+                let folder = try LibraryFiles.checkedURL(relative, root: access.url, folder: true)
+                let scanned = try LibraryFiles.scan(folder)
+                guard !scanned.incomplete else { throw FolderError.noResult }
+                let pdfs = scanned.entries.filter { !$0.isFolder }
+                let paths = pdfs.compactMap { LibraryFiles.relative($0.url, root: access.url) }
+                guard paths.count == pdfs.count, paths.allSatisfy({ RelativePDFPath.components($0) != nil }) else { throw FolderError.invalidPath }
+                return paths
+            }
+            DispatchQueue.main.async {
+                self.isBusy = false
+                switch result {
+                case .success(let paths):
+                    var history = self.readingHistory
+                    for path in paths { history.mark(path, status: state) }
+                    self.readingHistory = history
+                    if self.saveHistory() {
+                        self.actionMessage = "\(paths.count)冊を\(state.title)にしました。"
+                    } else if self.errorMessage == nil {
+                        self.errorMessage = "閲覧情報の保存が停止しているため、アプリ終了後に変更を保持できません。"
+                    }
+                case .failure(let error):
+                    self.errorMessage = "全ファイルを確認できなかったため、一括変更を中止しました。\n" + error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func refreshInventory() {
+        guard !inventoryBusy, let access = root, let identity = rootIdentity else { return }
+        inventoryBusy = true
+        inventoryError = nil
+        inventoryIO.async {
+            let result = Result { try LibraryFiles.scan(access.url) }
+            DispatchQueue.main.async {
+                guard self.rootIdentity == identity, self.root === access else { return }
+                self.inventoryBusy = false
+                switch result {
+                case .success(let data): self.inventory = data
+                case .failure(let error): self.inventoryError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    // Totals are derived from actual files and live reading states. Missing
+    // records don't inflate totals, and unvisited PDFs count as unread.
+    func totalsByFolder() -> [String: ReadingTotals] {
+        var result: [String: ReadingTotals] = ["": ReadingTotals()]
+        for entry in inventory?.entries ?? [] {
+            guard let relative = relativePath(for: entry) else { continue }
+            if entry.isFolder {
+                if result[relative] == nil { result[relative] = ReadingTotals() }
+                continue
+            }
+            let state = readingHistory.records[relative]?.status ?? .unread
+            var parts = relative.components(separatedBy: "/")
+            parts.removeLast()
+            result["", default: ReadingTotals()].add(state)
+            while !parts.isEmpty {
+                result[parts.joined(separator: "/"), default: ReadingTotals()].add(state)
+                parts.removeLast()
+            }
+        }
+        return result
+    }
+
+    func statsChildren(of relative: String) -> [FolderEntry] {
+        let prefix = relative.isEmpty ? "" : relative + "/"
+        return (inventory?.entries ?? []).filter {
+            guard $0.isFolder, let path = relativePath(for: $0), path.hasPrefix(prefix), path != relative else { return false }
+            return !String(path.dropFirst(prefix.count)).contains("/")
+        }
+    }
+
 
     var currentFolderKey: String {
         (rootIdentity ?? "") + "/" + (relativeComponents(for: path.last ?? URL(fileURLWithPath: "/")) ?? []).joined(separator: "/")
@@ -228,15 +432,18 @@ final class FolderStore: ObservableObject {
         return readingHistory.records[key]
     }
 
-    private func saveHistory() {
-        guard let rootIdentity else { return }
+    @discardableResult
+    private func saveHistory() -> Bool {
+        guard let rootIdentity else { return false }
         archive.roots[rootIdentity] = readingHistory
-        guard canSaveArchive else { return }
+        guard canSaveArchive else { return false }
         do {
             try ReadingStorage.save(archive)
+            return true
         } catch {
             canSaveArchive = false
-            errorMessage = "閲覧履歴の保存に失敗しました。"
+            errorMessage = "閲覧情報の保存に失敗しました。"
+            return false
         }
     }
 
@@ -265,6 +472,7 @@ final class FolderStore: ObservableObject {
         readingHistory.closedReader()
         saveHistory()
         reader = nil
+        refreshFavorites()
     }
 
     private let bookmarkKey = "pdfexplorview.rootBookmark.v1"
@@ -323,6 +531,11 @@ final class FolderStore: ObservableObject {
         switch result {
         case .success(let (access, listed, bookmark)):
             root = access
+            favoritesBusy = false
+            missingFavorites = []
+            inventory = nil
+            inventoryBusy = false
+            inventoryError = nil
             forwardPaths.removeAll()
             BrowserAssets.clear()
             assetRevision = UUID()
@@ -341,6 +554,7 @@ final class FolderStore: ObservableObject {
             UserDefaults.standard.set(identity, forKey: identityKey)
             rootIdentity = identity
             readingHistory = archive.roots[identity] ?? RootReadingHistory()
+            refreshFavorites()
             if restored && ReadingStorage.shouldRestore, let last = readingHistory.resumePath,
                RelativePDFPath.components(last) != nil {
                 openHistory(last, restoring: true)
@@ -366,6 +580,8 @@ final class FolderStore: ObservableObject {
         BrowserAssets.clear()
         assetRevision = UUID()
         load(path)
+        refreshFavorites()
+        if inventory != nil { refreshInventory() }
     }
 
     func enter(_ entry: FolderEntry) {

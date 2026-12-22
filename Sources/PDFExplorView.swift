@@ -17,11 +17,17 @@ struct ContentView: View {
     @State private var browseQuery = ""
     @State private var historyQuery = ""
     @State private var historyFilter = "all"
+    @State private var favoriteQuery = ""
+    @State private var favoriteFilter = "all"
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
             if let item = store.reader {
                 PDFReaderView(item: item, values: settings.values,
+                              isFavorite: store.favorite(forPDF: item.relativePath) != nil,
+                              favoriteBusy: store.favoritesBusy,
+                              onFavorite: { store.toggleReaderFavorite(item) },
                               onClose: { store.closeReader() }, onPage: { index in
                     store.updatePage(readerID: item.id, pageIndex: index)
                 })
@@ -29,27 +35,22 @@ struct ContentView: View {
             } else {
                 TabView(selection: $selectedTab) {
                     BrowserScreen(store: store, settings: settings, query: $historyQuery,
-                                  filter: $historyFilter, isHistory: true, chooseRoot: { showPicker = true },
+                                  filter: $historyFilter, isHistory: true, isFavorites: false, chooseRoot: { showPicker = true },
                                   openLocation: { record in
                         browseQuery = ""
                         store.openLocation(record)
                         selectedTab = "browse"
-                    })
+                    }, openFolder: openFolder)
                     .tabItem { Label("閲覧履歴", systemImage: "clock.arrow.circlepath") }.tag("history")
 
-                    NavigationStack {
-                        VStack(spacing: 12) {
-                            Image(systemName: "star").font(.system(size: 32)).foregroundStyle(.secondary)
-                            Text("お気に入り")
-                            Text("ファイル・フォルダのお気に入りはVer1.3で追加予定です。")
-                                .font(.footnote).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                        }.padding(24).navigationTitle("お気に入り")
-                    }
+                    BrowserScreen(store: store, settings: settings, query: $favoriteQuery,
+                                  filter: $favoriteFilter, isHistory: false, isFavorites: true, chooseRoot: { showPicker = true },
+                                  openLocation: { _ in }, openFolder: openFolder)
                     .tabItem { Label("お気に入り", systemImage: "star") }.tag("favorite")
 
                     BrowserScreen(store: store, settings: settings, query: $browseQuery,
-                                  filter: $historyFilter, isHistory: false, chooseRoot: { showPicker = true },
-                                  openLocation: { _ in })
+                                  filter: $historyFilter, isHistory: false, isFavorites: false, chooseRoot: { showPicker = true },
+                                  openLocation: { _ in }, openFolder: openFolder)
                     .tabItem { Label("ブラウズ", systemImage: "folder") }.tag("browse")
 
                     SettingsScreen(store: store, settings: settings, chooseRoot: { showPicker = true })
@@ -59,6 +60,12 @@ struct ContentView: View {
         }
         .preferredColorScheme(settings.colorScheme)
         .task { store.restoreIfNeeded() }
+        .onChange(of: selectedTab) { tab in
+            if tab == "favorite" { store.refreshFavorites() }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { store.refreshFavorites() }
+        }
         .sheet(isPresented: $showPicker) {
             FolderPicker { url in
                 showPicker = false
@@ -69,13 +76,20 @@ struct ContentView: View {
                 }
             }
         }
-        .alert("読み込みエラー", isPresented: Binding(
-            get: { store.errorMessage != nil },
-            set: { if !$0 { store.errorMessage = nil } }
+        .alert(store.errorMessage != nil ? "読み込み・保存エラー" : "変更完了", isPresented: Binding(
+            get: { store.errorMessage != nil || store.actionMessage != nil },
+            set: { if !$0 { store.errorMessage = nil; store.actionMessage = nil } }
         )) {
-            Button("OK", role: .cancel) { store.errorMessage = nil }
-        } message: { Text(store.errorMessage ?? "") }
+            Button("OK", role: .cancel) { store.errorMessage = nil; store.actionMessage = nil }
+        } message: { Text(store.errorMessage ?? store.actionMessage ?? "") }
     }
+
+    private func openFolder(_ entry: FolderEntry, _ parent: Bool) {
+        browseQuery = ""
+        if parent { store.showParent(of: entry) } else { store.enter(entry) }
+        selectedTab = "browse"
+    }
+
 }
 
 struct FolderPicker: UIViewControllerRepresentable {

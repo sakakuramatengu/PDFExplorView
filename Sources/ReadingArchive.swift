@@ -14,7 +14,7 @@ enum ReadStatus: String, Codable {
 
 // Relative paths distinguish identically named PDFs in different folders.
 struct ReadingRecord: Codable, Identifiable {
-    let relativePath: String
+    var relativePath: String
     var pageIndex: Int = 0
     var pageCount: Int = 0
     var viewedAt: Date?
@@ -33,8 +33,31 @@ struct RootReadingHistory: Codable {
     // A missing value is treated as a closed reader.
     // Relative folder components; optional for migration from older releases.
     var lastFolder: [String]?
+    var favorites: [FavoriteRecord]?
     var readerWasOpen: Bool?
     var resumePath: String? { readerWasOpen == true ? lastOpened : nil }
+
+    // Migrate history only when the destination does not already have a record.
+    mutating func relocate(from old: String, to new: String, folder: Bool) {
+        guard old != new else { return }
+        let prefix = old + "/"
+        func destination(_ path: String) -> String? {
+            if folder { return path.hasPrefix(prefix) ? new + "/" + String(path.dropFirst(prefix.count)) : nil }
+            return path == old ? new : nil
+        }
+        for path in Array(records.keys) {
+            guard let target = destination(path), records[target] == nil, var record = records[path] else { continue }
+            record.relativePath = target
+            records[target] = record
+            records.removeValue(forKey: path)
+        }
+        if let lastOpened, let target = destination(lastOpened) { self.lastOpened = target }
+        if folder, let lastFolder {
+            let folderPath = lastFolder.joined(separator: "/")
+            if folderPath == old { self.lastFolder = new.components(separatedBy: "/") }
+            else if let target = destination(folderPath) { self.lastFolder = target.components(separatedBy: "/") }
+        }
+    }
 
     mutating func closedReader() {
         readerWasOpen = false
