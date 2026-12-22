@@ -29,6 +29,15 @@ struct RootReadingHistory: Codable {
     var records: [String: ReadingRecord] = [:]
     var lastOpened: String?
 
+    // Optional so older Ver1.1 archives decode without losing reading history.
+    // A missing value is treated as a closed reader.
+    var readerWasOpen: Bool?
+    var resumePath: String? { readerWasOpen == true ? lastOpened : nil }
+
+    mutating func closedReader() {
+        readerWasOpen = false
+    }
+
     mutating func opened(_ path: String, pageCount: Int, now: Date = Date()) -> Int {
         var record = records[path] ?? ReadingRecord(relativePath: path)
         record.pageCount = max(1, pageCount)
@@ -39,6 +48,7 @@ struct RootReadingHistory: Codable {
         }
         records[path] = record
         lastOpened = path
+        readerWasOpen = true
         return record.pageIndex
     }
 
@@ -54,6 +64,7 @@ struct RootReadingHistory: Codable {
         }
         records[path] = record
         lastOpened = path
+        readerWasOpen = true
     }
 
     mutating func mark(_ path: String, status: ReadStatus) {
@@ -62,7 +73,10 @@ struct RootReadingHistory: Codable {
         if status == .unread {
             record.pageIndex = 0
             // Don't immediately reopen a book the user has explicitly reset.
-            if lastOpened == path { lastOpened = nil }
+            if lastOpened == path {
+                lastOpened = nil
+                closedReader()
+            }
         }
         // A manual status change is not a viewing event.
         records[path] = record

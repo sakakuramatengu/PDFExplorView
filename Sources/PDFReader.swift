@@ -118,6 +118,11 @@ struct PDFCanvas: UIViewRepresentable {
         private var lastReported: Int
         private weak var view: RestorablePDFView?
         private var tap: UITapGestureRecognizer?
+        private var scrollObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
+        private var lastScrollMotion: TimeInterval = -.infinity
+        // A brief settling period rejects a touch that merely stops inertia,
+        // even if UIScrollView has already cleared isDecelerating.
+        private let scrollSettleTime: TimeInterval = 0.12
         var onPage: (Int) -> Void
         var onTap: () -> Void
 
@@ -132,11 +137,16 @@ struct PDFCanvas: UIViewRepresentable {
 
         func attach(to view: RestorablePDFView) {
             self.view = view
-            view.onLayout = { [weak self] view in self?.restoreAfterLayout(view) }
+            view.onLayout = { [weak self] view in
+                self?.observeScrollMotion(in: view)
+                self?.restoreAfterLayout(view)
+            }
             NotificationCenter.default.addObserver(self, selector: #selector(pageChanged(_:)),
                                                    name: .PDFViewPageChanged, object: view)
 
             let singleTap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+            singleTap.numberOfTouchesRequired = 1
+            singleTap.numberOfTapsRequired = 1
             singleTap.cancelsTouchesInView = false
             singleTap.delegate = self
             view.addGestureRecognizer(singleTap)
@@ -145,6 +155,8 @@ struct PDFCanvas: UIViewRepresentable {
 
         func detach() {
             NotificationCenter.default.removeObserver(self)
+            for observation in scrollObservations.values { observation.invalidate() }
+            scrollObservations.removeAll()
             if let tap { view?.removeGestureRecognizer(tap) }
             view?.onLayout = nil
             view = nil
@@ -167,6 +179,7 @@ struct PDFCanvas: UIViewRepresentable {
                     if currentIndex != self.target, let page = self.document.page(at: self.target) {
                         view.go(to: page)
                     }
+                    self.observeScrollMotion(in: view)
                     self.restorationDone = true
                     view.alpha = 1
                     view.isUserInteractionEnabled = true
@@ -183,13 +196,71 @@ struct PDFCanvas: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in self?.onPage(index) }
         }
 
+        // PDFKit manages its own UIScrollView(s); only observe public UIKit
+        // scrolling state. Do not replace their delegates or alter scrolling.
+        private func scrollViews(in node: UIView) -> [UIScrollView] {
+            var result: [UIScrollView] = []
+            if let scroll = node as? UIScrollView { result.append(scroll) }
+            for subview in node.subviews {
+                result.append(contentsOf: scrollViews(in: subview))
+            }
+            return result
+        }
+
+        private func observeScrollMotion(in view: RestorablePDFView) {
+            let scrolls = scrollViews(in: view)
+            let activeIDs = Set(scrolls.map { ObjectIdentifier($0) })
+            for id in Array(scrollObservations.keys) where !activeIDs.contains(id) {
+                scrollObservations.removeValue(forKey: id)?.invalidate()
+            }
+            for scroll in scrolls {
+                let id = ObjectIdentifier(scroll)
+                guard scrollObservations[id] == nil else { continue }
+                scrollObservations[id] = scroll.observe(\.contentOffset, options: [.old, .new]) {
+                    [weak self] _, change in
+                    guard change.oldValue != change.newValue else { return }
+                    let time = ProcessInfo.processInfo.systemUptime
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.lastScrollMotion = max(self.lastScrollMotion, time)
+                    }
+                }
+            }
+        }
+
+        private func isStationary() -> Bool {
+            guard restorationDone, let view else { return false }
+            let moving = scrollViews(in: view).contains { scroll in
+                scroll.isDragging || scroll.isDecelerating || scroll.isZooming ||
+                scroll.panGestureRecognizer.state == .began ||
+                scroll.panGestureRecognizer.state == .changed ||
+                scroll.pinchGestureRecognizer?.state == .began ||
+                scroll.pinchGestureRecognizer?.state == .changed
+            }
+            return !moving && ProcessInfo.processInfo.systemUptime - lastScrollMotion >= scrollSettleTime
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldReceive touch: UITouch) -> Bool {
+            guard gestureRecognizer === tap else { return true }
+            // Test at touch-down, not just on finger release. The touch used to
+            // stop a moving PDF must never be considered a menu tap.
+            return isStationary()
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer === tap else { return true }
+            return isStationary()
+        }
+
         @objc private func tapped(_ gesture: UITapGestureRecognizer) {
-            if gesture.state == .ended { onTap() }
+            if gesture.state == .ended, isStationary() { onTap() }
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            true
+            // A pan/pinch must not also be interpreted as a single tap.
+            !(otherGestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is UIPinchGestureRecognizer)
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

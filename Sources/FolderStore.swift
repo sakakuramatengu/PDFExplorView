@@ -185,6 +185,9 @@ final class FolderStore: ObservableObject {
     }
 
     func closeReader() {
+        // Preserve the previous book, page and viewing time, but persist that
+        // the user is now on the list before removing the reader view.
+        readingHistory.closedReader()
         saveHistory()
         reader = nil
     }
@@ -260,8 +263,14 @@ final class FolderStore: ObservableObject {
             UserDefaults.standard.set(identity, forKey: identityKey)
             rootIdentity = identity
             readingHistory = archive.roots[identity] ?? RootReadingHistory()
-            if restored && ReadingStorage.shouldRestore, let last = readingHistory.lastOpened {
+            if restored && ReadingStorage.shouldRestore, let last = readingHistory.resumePath,
+               RelativePDFPath.components(last) != nil {
                 openHistory(last, restoring: true)
+            } else {
+                // The list is now the active screen. In particular, do not
+                // leave a stale reopen flag when automatic reopening is disabled.
+                readingHistory.closedReader()
+                saveHistory()
             }
         case .failure(let error):
             // Keep the previous successful root/bookmark, even if a new selection fails.
@@ -365,6 +374,10 @@ final class FolderStore: ObservableObject {
                                              initialPage: page, document: document, access: access)
                 case .failure(let error):
                     if restoring {
+                        // We are back at the list. Retain the reading record,
+                        // but avoid reopening a missing document repeatedly.
+                        self.readingHistory.closedReader()
+                        self.saveHistory()
                         self.errorMessage = "前回のPDFを復元できませんでした。\n" + error.localizedDescription
                     } else {
                         self.errorMessage = error.localizedDescription

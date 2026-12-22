@@ -262,7 +262,7 @@ struct DiagnosticsView: View {
     var body: some View {
         Form {
             Section("閲覧設定") {
-                Toggle("起動時に前回のPDFを復元", isOn: $restoreLastPDF)
+                Toggle("閲覧中に終了したPDFを復元", isOn: $restoreLastPDF)
             }
             Section("アプリ情報") {
                 LabeledContent("アプリ名", value: "PDFExplorView")
