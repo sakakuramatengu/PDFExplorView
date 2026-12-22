@@ -1,0 +1,239 @@
+import Foundation
+import Combine
+import PDFKit
+
+// Keeps the user-authorized root accessible while browsing or reading a PDF.
+// Each successful start has exactly one matching stop.
+final class FolderAccess {
+    let url: URL
+    init(_ url: URL) throws {
+        guard url.startAccessingSecurityScopedResource() else {
+            throw FolderError.accessDenied
+        }
+        self.url = url
+    }
+    deinit { url.stopAccessingSecurityScopedResource() }
+
+    func bookmark() throws -> Data {
+        try url.bookmarkData(options: .minimalBookmark,
+                             includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+}
+
+enum FolderError: LocalizedError {
+    case accessDenied, notDirectory, unreadablePDF, lockedPDF, emptyPDF, noResult
+    var errorDescription: String? {
+        switch self {
+        case .accessDenied: return "フォルダへのアクセスが許可されませんでした。フォルダを選択し直してください。"
+        case .notDirectory: return "選択した場所はフォルダではありません。"
+        case .unreadablePDF: return "PDFを開けませんでした。ファイルが読み取れることを確認してください。"
+        case .lockedPDF: return "パスワード付きPDFは今回の検証版では未対応です。"
+        case .emptyPDF: return "PDFに表示できるページがありません。"
+        case .noResult: return "ファイルを読み取れませんでした。"
+        }
+    }
+}
+
+struct FolderEntry: Identifiable {
+    let url: URL
+    let isFolder: Bool
+    var id: URL { url }
+    var name: String { url.lastPathComponent }
+}
+
+struct ReaderItem: Identifiable {
+    let id = UUID()
+    let name: String
+    let document: PDFDocument
+    // Scope remains retained by the reader, even if the store releases its root.
+    let access: FolderAccess
+}
+
+private enum FileReader {
+    // Coordinate with the system file provider when reading directory contents
+    // or opening a document. No write, move, copy or import is performed.
+    static func coordinated<T>(_ url: URL, read: (URL) throws -> T) throws -> T {
+        var coordinationError: NSError?
+        var result: Result<T, Error>?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { actualURL in
+            result = Result { try read(actualURL) }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw FolderError.noResult }
+        return try result.get()
+    }
+
+    static func entries(at url: URL) throws -> [FolderEntry] {
+        try coordinated(url) { actualURL in
+            guard try actualURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+                throw FolderError.notDirectory
+            }
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+            let children = try FileManager.default.contentsOfDirectory(
+                at: actualURL, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+            )
+            return children.compactMap { child -> FolderEntry? in
+                // Ignore symbolic links rather than traversing outside the chosen root.
+                guard let values = try? child.resourceValues(forKeys: keys),
+                      values.isSymbolicLink != true else { return nil }
+                if values.isDirectory == true {
+                    return FolderEntry(url: child, isFolder: true)
+                }
+                if child.pathExtension.lowercased() == "pdf", values.isRegularFile != false {
+                    return FolderEntry(url: child, isFolder: false)
+                }
+                return nil
+            }.sorted { lhs, rhs in
+                if lhs.isFolder != rhs.isFolder { return lhs.isFolder }
+                let order = lhs.name.localizedStandardCompare(rhs.name)
+                if order == .orderedSame { return lhs.url.absoluteString < rhs.url.absoluteString }
+                return order == .orderedAscending
+            }
+        }
+    }
+
+    static func pdf(at url: URL) throws -> PDFDocument {
+        try coordinated(url) { actualURL in
+            guard let doc = PDFDocument(url: actualURL) else { throw FolderError.unreadablePDF }
+            guard !doc.isLocked else { throw FolderError.lockedPDF }
+            guard doc.pageCount > 0 else { throw FolderError.emptyPDF }
+            return doc
+        }
+    }
+}
+
+@MainActor
+final class FolderStore: ObservableObject {
+    @Published private(set) var rootName: String?
+    @Published private(set) var path: [URL] = []
+    @Published private(set) var entries: [FolderEntry] = []
+    @Published private(set) var isBusy = false
+    @Published private(set) var status = "ルートフォルダを選択してください。"
+    @Published var errorMessage: String?
+    @Published var reader: ReaderItem?
+
+    private let bookmarkKey = "pdfexplorview.rootBookmark.v1"
+    private var root: FolderAccess?
+    private var didAttemptRestore = false
+    private let io = DispatchQueue(label: "PDFExplorView.fileReader", qos: .userInitiated)
+
+    func restoreIfNeeded() {
+        guard !didAttemptRestore else { return }
+        didAttemptRestore = true
+        guard let bookmark = UserDefaults.standard.data(forKey: bookmarkKey) else { return }
+        guard !isBusy else { return }
+        isBusy = true
+        status = "保存済みフォルダを復元しています…"
+        io.async {
+            let result = Result {
+                var stale = false
+                let url = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI],
+                                  relativeTo: nil, bookmarkDataIsStale: &stale)
+                let access = try FolderAccess(url)
+                let entries = try FileReader.entries(at: access.url)
+                // A stale bookmark can still resolve. Update it while access is active.
+                let refreshed = stale ? try access.bookmark() : bookmark
+                return (access, entries, refreshed)
+            }
+            DispatchQueue.main.async {
+                self.finishRoot(result, restored: true)
+            }
+        }
+    }
+
+    func selectRoot(_ url: URL) {
+        guard !isBusy else { return }
+        didAttemptRestore = true
+        do {
+            // Acquire the URL directly after the system picker grants access.
+            let access = try FolderAccess(url)
+            isBusy = true
+            io.async {
+                let result = Result {
+                    let entries = try FileReader.entries(at: access.url)
+                    let bookmark = try access.bookmark()
+                    return (access, entries, bookmark)
+                }
+                DispatchQueue.main.async {
+                    self.finishRoot(result, restored: false)
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func finishRoot(_ result: Result<(FolderAccess, [FolderEntry], Data), Error>, restored: Bool) {
+        isBusy = false
+        switch result {
+        case .success(let (access, listed, bookmark)):
+            root = access
+            rootName = access.url.lastPathComponent
+            path = [access.url]
+            entries = listed
+            UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
+            status = restored ? "保存済みルートの復元成功" : "ルートへのアクセス成功・保存済み"
+        case .failure(let error):
+            // Keep the previous successful root/bookmark, even if a new selection fails.
+            if restored { status = "ルートを復元できません。フォルダを選択し直してください。" }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func reload() {
+        load(path)
+    }
+
+    func enter(_ entry: FolderEntry) {
+        guard entry.isFolder else { return }
+        load(path + [entry.url])
+    }
+
+    func goUp() {
+        guard path.count > 1 else { return }
+        load(Array(path.dropLast()))
+    }
+
+    private func load(_ newPath: [URL]) {
+        guard !isBusy, let access = root, let url = newPath.last else { return }
+        isBusy = true
+        io.async {
+            let result = Result {
+                try withExtendedLifetime(access) {
+                    try FileReader.entries(at: url)
+                }
+            }
+            DispatchQueue.main.async {
+                self.isBusy = false
+                switch result {
+                case .success(let listed):
+                    self.path = newPath
+                    self.entries = listed
+                case .failure(let error):
+                    self.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func openPDF(_ entry: FolderEntry) {
+        guard !isBusy, !entry.isFolder, let access = root else { return }
+        isBusy = true
+        io.async {
+            let result = Result {
+                let document = try withExtendedLifetime(access) {
+                    try FileReader.pdf(at: entry.url)
+                }
+                return ReaderItem(name: entry.name, document: document, access: access)
+            }
+            DispatchQueue.main.async {
+                self.isBusy = false
+                switch result {
+                case .success(let item): self.reader = item
+                case .failure(let error): self.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+}
