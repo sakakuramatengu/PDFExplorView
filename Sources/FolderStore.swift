@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import PDFKit
+import UIKit
 
 // Keeps the user-authorized root accessible while browsing or reading a PDF.
 // Each successful start has exactly one matching stop.
@@ -38,6 +39,12 @@ enum FolderError: LocalizedError {
 struct FolderEntry: Identifiable {
     let url: URL
     let isFolder: Bool
+    let byteSize: Int?
+    init(url: URL, isFolder: Bool, byteSize: Int? = nil) {
+        self.url = url
+        self.isFolder = isFolder
+        self.byteSize = byteSize
+    }
     var id: URL { url }
     var name: String { url.lastPathComponent }
 }
@@ -52,7 +59,7 @@ struct ReaderItem: Identifiable {
     let access: FolderAccess
 }
 
-private enum FileReader {
+enum FileReader {
     // Coordinate with the system file provider when reading directory contents
     // or opening a document. No write, move, copy or import is performed.
     static func coordinated<T>(_ url: URL, read: (URL) throws -> T) throws -> T {
@@ -72,7 +79,7 @@ private enum FileReader {
             guard try actualURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
                 throw FolderError.notDirectory
             }
-            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
             let children = try FileManager.default.contentsOfDirectory(
                 at: actualURL, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
             )
@@ -84,7 +91,7 @@ private enum FileReader {
                     return FolderEntry(url: child, isFolder: true)
                 }
                 if child.pathExtension.lowercased() == "pdf", values.isRegularFile != false {
-                    return FolderEntry(url: child, isFolder: false)
+                    return FolderEntry(url: child, isFolder: false, byteSize: values.fileSize)
                 }
                 return nil
             }.sorted { lhs, rhs in
@@ -116,6 +123,74 @@ final class FolderStore: ObservableObject {
     @Published var errorMessage: String?
     @Published private(set) var reader: ReaderItem?
     @Published private(set) var readingHistory = RootReadingHistory()
+    @Published private(set) var forwardPaths: [[URL]] = []
+    @Published private(set) var assetRevision = UUID()
+
+    var currentFolderKey: String {
+        (rootIdentity ?? "") + "/" + (relativeComponents(for: path.last ?? URL(fileURLWithPath: "/")) ?? []).joined(separator: "/")
+    }
+
+    var currentFolderName: String { path.last?.lastPathComponent ?? "ブラウズ" }
+
+    private func relativeComponents(for url: URL) -> [String]? {
+        guard let root else { return nil }
+        let base = root.url.standardizedFileURL.pathComponents
+        let full = url.standardizedFileURL.pathComponents
+        guard full.count >= base.count, Array(full.prefix(base.count)) == base else { return nil }
+        let result = Array(full.dropFirst(base.count))
+        guard result.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") }) else { return nil }
+        return result
+    }
+
+    private func pathForFolder(_ components: [String]) -> [URL]? {
+        guard let root, components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") }) else { return nil }
+        var result = [root.url]
+        for component in components {
+            result.append(result.last!.appendingPathComponent(component, isDirectory: true))
+        }
+        return result
+    }
+
+    private func persistFolder() {
+        guard let current = path.last, let parts = relativeComponents(for: current) else { return }
+        readingHistory.lastFolder = parts
+        saveHistory()
+    }
+
+    func lastViewed(for entry: FolderEntry) -> Date? {
+        guard entry.isFolder else { return record(for: entry)?.viewedAt }
+        guard let parts = relativeComponents(for: entry.url) else { return nil }
+        let prefix = parts.isEmpty ? "" : parts.joined(separator: "/") + "/"
+        return readingHistory.records.values.lazy.filter { $0.relativePath.hasPrefix(prefix) }.compactMap { $0.viewedAt }.max()
+    }
+
+    func entry(for record: ReadingRecord) -> FolderEntry? {
+        guard let parts = RelativePDFPath.components(record.relativePath), let name = parts.last,
+              let parent = pathForFolder(Array(parts.dropLast()))?.last else { return nil }
+        return FolderEntry(url: parent.appendingPathComponent(name), isFolder: false)
+    }
+
+    func openLocation(_ record: ReadingRecord) {
+        guard let parts = RelativePDFPath.components(record.relativePath),
+              let newPath = pathForFolder(Array(parts.dropLast())) else { return }
+        forwardPaths.removeAll()
+        load(newPath)
+    }
+
+    func thumbnail(for entry: FolderEntry) async -> UIImage? {
+        guard let root, let components = relativeComponents(for: entry.url) else { return nil }
+        return await BrowserAssets.thumbnail(entry: entry, root: root, components: components)
+    }
+
+    func count(for entry: FolderEntry) async -> Int? {
+        guard entry.isFolder, let root, let components = relativeComponents(for: entry.url) else { return nil }
+        return await BrowserAssets.count(entry: entry, root: root, components: components)
+    }
+
+    func search(_ query: String) async -> [FolderEntry] {
+        guard let root, let folder = path.last else { return [] }
+        return await BrowserAssets.search(query: query, root: root, folder: folder)
+    }
 
     private var archive = ReadingArchive()
     private var rootIdentity: String?
@@ -248,6 +323,9 @@ final class FolderStore: ObservableObject {
         switch result {
         case .success(let (access, listed, bookmark)):
             root = access
+            forwardPaths.removeAll()
+            BrowserAssets.clear()
+            assetRevision = UUID()
             rootName = access.url.lastPathComponent
             path = [access.url]
             entries = listed
@@ -270,7 +348,12 @@ final class FolderStore: ObservableObject {
                 // The list is now the active screen. In particular, do not
                 // leave a stale reopen flag when automatic reopening is disabled.
                 readingHistory.closedReader()
-                saveHistory()
+                if restored, let saved = readingHistory.lastFolder, !saved.isEmpty,
+                   let savedPath = pathForFolder(saved) {
+                    load(savedPath, recoverAncestor: true)
+                } else {
+                    persistFolder()
+                }
             }
         case .failure(let error):
             // Keep the previous successful root/bookmark, even if a new selection fails.
@@ -280,34 +363,75 @@ final class FolderStore: ObservableObject {
     }
 
     func reload() {
+        BrowserAssets.clear()
+        assetRevision = UUID()
         load(path)
     }
 
     func enter(_ entry: FolderEntry) {
-        guard entry.isFolder else { return }
-        load(path + [entry.url])
+        guard entry.isFolder, let parts = relativeComponents(for: entry.url),
+              let newPath = pathForFolder(parts) else { return }
+        forwardPaths.removeAll()
+        load(newPath)
     }
 
     func goUp() {
-        guard path.count > 1 else { return }
+        guard !isBusy, path.count > 1 else { return }
+        forwardPaths.append(path)
         load(Array(path.dropLast()))
     }
 
-    private func load(_ newPath: [URL]) {
-        guard !isBusy, let access = root, let url = newPath.last else { return }
+    func goForward() {
+        guard !isBusy, let next = forwardPaths.popLast() else { return }
+        load(next)
+    }
+
+    func goToAncestor(_ index: Int) {
+        guard !isBusy, index >= 0, index < path.count - 1 else { return }
+        forwardPaths.append(path)
+        load(Array(path.prefix(index + 1)))
+    }
+
+    private func load(_ newPath: [URL], recoverAncestor: Bool = false) {
+        guard !isBusy, let access = root, !newPath.isEmpty else { return }
         isBusy = true
         io.async {
-            let result = Result {
+            let result = Result { () throws -> ([URL], [FolderEntry]) in
                 try withExtendedLifetime(access) {
-                    try FileReader.entries(at: url)
+                    var validPath = [access.url]
+                    for folder in newPath.dropFirst() {
+                        do {
+                            let values = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                            guard values.isDirectory == true, values.isSymbolicLink != true else {
+                                throw FolderError.invalidPath
+                            }
+                            validPath.append(folder)
+                        } catch {
+                            if recoverAncestor { break }
+                            throw error
+                        }
+                    }
+                    // If a saved subfolder was moved/deleted, recover the closest readable ancestor.
+                    while let current = validPath.last {
+                        do { return (validPath, try FileReader.entries(at: current)) }
+                        catch {
+                            if !recoverAncestor || validPath.count <= 1 { throw error }
+                            validPath.removeLast()
+                        }
+                    }
+                    throw FolderError.invalidPath
                 }
             }
             DispatchQueue.main.async {
                 self.isBusy = false
                 switch result {
-                case .success(let listed):
-                    self.path = newPath
+                case .success(let (valid, listed)):
+                    self.path = valid
                     self.entries = listed
+                    self.persistFolder()
+                    if recoverAncestor && valid.count != newPath.count {
+                        self.status = "前回のフォルダが見つからないため上位フォルダを表示しました"
+                    }
                 case .failure(let error):
                     self.errorMessage = error.localizedDescription
                 }
@@ -317,7 +441,9 @@ final class FolderStore: ObservableObject {
 
     func openPDF(_ entry: FolderEntry) {
         guard !entry.isFolder, let relativePath = key(for: entry.url) else { return }
-        open(relativePath: relativePath, url: entry.url, newPath: nil, restoring: false)
+        if path.last?.standardizedFileURL == entry.url.deletingLastPathComponent().standardizedFileURL {
+            open(relativePath: relativePath, url: entry.url, newPath: nil, restoring: false)
+        } else { openHistory(relativePath) }
     }
 
     func openHistory(_ relativePath: String, restoring: Bool = false) {
@@ -367,6 +493,7 @@ final class FolderStore: ObservableObject {
                     if let newPath, let listed {
                         self.path = newPath
                         self.entries = listed
+                        self.readingHistory.lastFolder = self.relativeComponents(for: self.path.last ?? url)
                     }
                     let page = self.readingHistory.opened(relativePath, pageCount: document.pageCount)
                     self.saveHistory()
@@ -379,6 +506,9 @@ final class FolderStore: ObservableObject {
                         self.readingHistory.closedReader()
                         self.saveHistory()
                         self.errorMessage = "前回のPDFを復元できませんでした。\n" + error.localizedDescription
+                        if let saved = self.readingHistory.lastFolder, let savedPath = self.pathForFolder(saved) {
+                            self.load(savedPath, recoverAncestor: true)
+                        }
                     } else {
                         self.errorMessage = error.localizedDescription
                     }

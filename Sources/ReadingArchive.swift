@@ -31,6 +31,8 @@ struct RootReadingHistory: Codable {
 
     // Optional so older Ver1.1 archives decode without losing reading history.
     // A missing value is treated as a closed reader.
+    // Relative folder components; optional for migration from older releases.
+    var lastFolder: [String]?
     var readerWasOpen: Bool?
     var resumePath: String? { readerWasOpen == true ? lastOpened : nil }
 
@@ -44,7 +46,7 @@ struct RootReadingHistory: Codable {
         record.pageIndex = min(max(0, record.pageIndex), record.pageCount - 1)
         record.viewedAt = now
         if record.status != .read {
-            record.status = record.pageIndex == record.pageCount - 1 ? .read : .reading
+            record.status = ReadingStorage.autoRead && record.pageIndex == record.pageCount - 1 ? .read : .reading
         }
         records[path] = record
         lastOpened = path
@@ -60,7 +62,7 @@ struct RootReadingHistory: Codable {
         record.pageCount = pageCount
         record.viewedAt = now
         if record.status != .read {
-            record.status = pageIndex == pageCount - 1 ? .read : .reading
+            record.status = ReadingStorage.autoRead && pageIndex == pageCount - 1 ? .read : .reading
         }
         records[path] = record
         lastOpened = path
@@ -106,6 +108,10 @@ enum ReadingStorage {
         // Atomic app-local metadata write, including the current page.
         let data = try JSONEncoder().encode(archive)
         try data.write(to: archiveURL(), options: .atomic)
+    }
+
+    static var autoRead: Bool {
+        UserDefaults.standard.object(forKey: "pdfexplorview.autoRead.v1") as? Bool ?? true
     }
 
     static var shouldRestore: Bool {

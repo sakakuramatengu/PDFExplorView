@@ -1,0 +1,203 @@
+import SwiftUI
+
+enum BrowserLayout: String, Codable, CaseIterable, Identifiable {
+    case list, cover
+    var id: String { rawValue }
+    var title: String { self == .list ? "リスト" : "表紙一覧" }
+}
+
+enum BrowseSort: String, Codable, CaseIterable, Identifiable {
+    case name, date
+    var id: String { rawValue }
+    var title: String { self == .name ? "名前順" : "最終閲覧日時順" }
+}
+
+enum ReaderMode: String, Codable, CaseIterable, Identifiable {
+    case vertical, horizontal, spread
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .vertical: return "縦スクロール"
+        case .horizontal: return "横ページ送り"
+        case .spread: return "見開き"
+        }
+    }
+}
+
+struct DisplayValues: Codable {
+    var layout: BrowserLayout = .list
+    var columns = 4
+    var compact = true
+    var count = true
+    var folderDate = true
+    var fileDate = true
+    var size = true
+    var status = true
+    var page = true
+    var detail = true
+    var scroll = true
+    var sort: BrowseSort = .name
+    var theme = "auto"
+    var font = "normal"
+    var readerMode: ReaderMode = .vertical
+    var rightBinding = true
+    var paperBlack = false
+    var gap = "small"
+}
+
+@MainActor
+final class DisplaySettings: ObservableObject {
+    private let key = "pdfexplorview.display.v1"
+    @Published var values: DisplayValues {
+        didSet {
+            if let data = try? JSONEncoder().encode(values) { UserDefaults.standard.set(data, forKey: key) }
+        }
+    }
+    init() {
+        if let data = UserDefaults.standard.data(forKey: "pdfexplorview.display.v1"),
+           let saved = try? JSONDecoder().decode(DisplayValues.self, from: data) {
+            values = saved
+        } else { values = DisplayValues() }
+    }
+    var colorScheme: ColorScheme? {
+        switch values.theme {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
+}
+
+@MainActor
+struct SettingsScreen: View {
+    @ObservedObject var store: FolderStore
+    @ObservedObject var settings: DisplaySettings
+    let chooseRoot: () -> Void
+    @AppStorage("pdfexplorview.restoreLastPDF.v1") private var resume = true
+    @AppStorage("pdfexplorview.keepAwake.v1") private var keepAwake = false
+    @AppStorage("pdfexplorview.autoRead.v1") private var autoRead = true
+    @AppStorage("testCounter") private var counter = 0
+    @AppStorage("testToggle") private var enabled = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: "book.closed.fill").font(.title2)
+                            .foregroundStyle(.white).frame(width: 48, height: 48)
+                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("PDFExplorView").font(.headline)
+                            Text("Ver " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Section("基本設定") {
+                    Button(action: chooseRoot) {
+                        HStack {
+                            Label("ルートフォルダ設定", systemImage: "folder")
+                            Spacer()
+                            Text(store.rootName ?? "未指定").foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }.disabled(store.isBusy)
+                    NavigationLink("起動時の動作") {
+                        Form {
+                            Section("前回の状態を復元") {
+                                Toggle("閲覧中に終了したPDFを復元", isOn: $resume)
+                                Text("一覧で終了すると前回のタブとフォルダが開きます。復元OFFの場合も前回のフォルダが開きます。")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }.navigationTitle("起動時の動作")
+                    }
+                    NavigationLink("外観設定") {
+                        Form {
+                            Picker("アプリの外観", selection: $settings.values.theme) {
+                                Text("iPhoneに連動").tag("auto")
+                                Text("ライト").tag("light")
+                                Text("ダーク").tag("dark")
+                            }
+                            Picker("文字サイズ", selection: $settings.values.font) {
+                                Text("小").tag("small")
+                                Text("標準").tag("normal")
+                                Text("大").tag("large")
+                            }
+                        }.navigationTitle("外観設定")
+                    }
+                }
+                Section("表示・閲覧設定") {
+                    NavigationLink("ファイル一覧設定") {
+                        ListSettingsScreen(settings: settings)
+                    }
+                    NavigationLink("PDF閲覧設定") {
+                        Form {
+                            Section("閲覧方式") {
+                                Picker("デフォルトの閲覧方式", selection: $settings.values.readerMode) {
+                                    ForEach(ReaderMode.allCases) { Text($0.title).tag($0) }
+                                }
+                                Toggle("右綴じ", isOn: $settings.values.rightBinding)
+                                Toggle("黒背景", isOn: $settings.values.paperBlack)
+                                Picker("ページ間の余白", selection: $settings.values.gap) {
+                                    Text("なし").tag("none")
+                                    Text("小").tag("small")
+                                    Text("標準").tag("normal")
+                                }
+                            }
+                            Section("動作") {
+                                Toggle("閲覧中のスリープ抑止", isOn: $keepAwake)
+                                Toggle("最終ページで既読化", isOn: $autoRead)
+                            }
+                        }.navigationTitle("PDF閲覧設定")
+                    }
+                }
+                Section("データ管理") {
+                    LabeledContent("閲覧履歴", value: "\(store.viewedRecords.count)件")
+                    Button("表紙・冊数キャッシュを更新") { store.reload() }.disabled(store.isBusy || store.rootName == nil)
+                }
+                Section("その他") {
+                    NavigationLink("動作確認設定") {
+                        Form {
+                            Toggle("テスト設定", isOn: $enabled)
+                            LabeledContent("カウンター", value: String(counter))
+                            Button("カウンターを増やす") { if counter < Int.max { counter += 1 } }
+                            Button("カウンターを減らす") { if counter > 0 { counter -= 1 } }
+                        }.navigationTitle("動作確認設定")
+                    }
+                }
+            }
+            .navigationTitle("設定")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+@MainActor
+struct ListSettingsScreen: View {
+    @ObservedObject var settings: DisplaySettings
+
+    var body: some View {
+        Form {
+            Section("表示方式") {
+                Picker("デフォルト表示", selection: $settings.values.layout) {
+                    ForEach(BrowserLayout.allCases) { Text($0.title).tag($0) }
+                }
+                Picker("表紙一覧の列数", selection: $settings.values.columns) {
+                    ForEach(3...6, id: \.self) { Text("\($0)列").tag($0) }
+                }
+                Toggle("コンパクト表示", isOn: $settings.values.compact)
+            }
+            Section("表示項目") {
+                Toggle("冊数表示", isOn: $settings.values.count)
+                Toggle("フォルダの最終閲覧日時表示", isOn: $settings.values.folderDate)
+                Toggle("PDFの最終閲覧日時表示", isOn: $settings.values.fileDate)
+                Toggle("ファイル容量表示", isOn: $settings.values.size)
+                Toggle("既読・未読状態表示", isOn: $settings.values.status)
+                Toggle("最終閲覧ページ／総ページ数表示", isOn: $settings.values.page)
+                Toggle("スクロール位置の復元", isOn: $settings.values.scroll)
+            }
+        }
+        .navigationTitle("ファイル一覧設定")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}

@@ -3,60 +3,139 @@ import UIKit
 import PDFKit
 
 // This is the main screen while reading, not a sheet or a sliding modal.
+struct PageJump: Equatable {
+    let id = UUID()
+    let index: Int
+}
+
 @MainActor
 struct PDFReaderView: View {
     let item: ReaderItem
+    let values: DisplayValues
     let onClose: () -> Void
     let onPage: (Int) -> Void
 
+    @AppStorage("pdfexplorview.keepAwake.v1") private var keepAwake = false
+    @State private var previousIdle = false
     @State private var controlsVisible = true
     @State private var currentPage: Int
+    @State private var mode: ReaderMode
+    @State private var rtl: Bool
+    @State private var jump: PageJump?
+    @State private var sliderPage: Double
+    @State private var sliding = false
+    @State private var showJump = false
+    @State private var pageText = ""
 
-    init(item: ReaderItem, onClose: @escaping () -> Void, onPage: @escaping (Int) -> Void) {
+    init(item: ReaderItem, values: DisplayValues, onClose: @escaping () -> Void, onPage: @escaping (Int) -> Void) {
         self.item = item
+        self.values = values
         self.onClose = onClose
         self.onPage = onPage
         _currentPage = State(initialValue: item.initialPage)
+        _sliderPage = State(initialValue: Double(item.initialPage + 1))
+        _mode = State(initialValue: values.readerMode)
+        _rtl = State(initialValue: values.rightBinding)
     }
 
     var body: some View {
         ZStack(alignment: .top) {
-            PDFCanvas(document: item.document, initialPage: item.initialPage, onPage: { index in
+            PDFCanvas(document: item.document, initialPage: currentPage,
+                      mode: mode, rtl: rtl, paperBlack: values.paperBlack, gap: values.gap, jump: jump,
+                      onPage: { index in
                 currentPage = index
+                if !sliding { sliderPage = Double(index + 1) }
                 onPage(index)
             }, onTap: {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    controlsVisible.toggle()
-                }
+                withAnimation(.easeInOut(duration: 0.15)) { controlsVisible.toggle() }
             })
+            .id(mode.rawValue + String(rtl))
             .ignoresSafeArea(edges: .bottom)
 
             if controlsVisible {
-                VStack(spacing: 5) {
-                    HStack(spacing: 10) {
-                        Button(action: onClose) {
-                            Label("戻る", systemImage: "chevron.left")
-                                .font(.body.weight(.medium))
-                                .padding(.vertical, 9)
+                VStack(spacing: 0) {
+                    VStack(spacing: 4) {
+                        HStack(spacing: 10) {
+                            Button(action: onClose) {
+                                Label("戻る", systemImage: "chevron.left").font(.body.weight(.medium)).padding(.vertical, 8)
+                            }
+                            Spacer(minLength: 6)
+                            Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Spacer(minLength: 6)
+                            Menu {
+                                ForEach(ReaderMode.allCases) { option in
+                                    Button(option.title) { jump = nil; mode = option }
+                                }
+                                Button(rtl ? "左綴じに切替" : "右綴じに切替") { jump = nil; rtl.toggle() }
+                                Button("ページ移動") { pageText = String(currentPage + 1); showJump = true }
+                            } label: { Image(systemName: "ellipsis.circle").font(.title3) }
                         }
-                        Spacer(minLength: 6)
-                        Text(item.name)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Spacer(minLength: 6)
+                        Button {
+                            pageText = String(currentPage + 1)
+                            showJump = true
+                        } label: {
+                            Text("\(currentPage + 1) / \(item.document.pageCount) ページ")
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
                     }
-                    Text("\(currentPage + 1) / \(item.document.pageCount) ページ")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 9)
-                .background(.regularMaterial)
-                .transition(.opacity)
+                    .padding(.horizontal, 14).padding(.bottom, 8)
+                    .background(.regularMaterial)
+                    Spacer()
+                    VStack(spacing: 8) {
+                        HStack(spacing: 10) {
+                            Text("1").font(.caption2).foregroundStyle(.secondary)
+                            Slider(value: Binding(get: { sliderPage }, set: { value in
+                                sliderPage = value
+                                if !sliding { requestPage(Int(value.rounded()) - 1) }
+                            }), in: 1...Double(max(2, item.document.pageCount)), step: 1, onEditingChanged: { editing in
+                                sliding = editing
+                                if !editing { requestPage(Int(sliderPage.rounded()) - 1) }
+                            }).disabled(item.document.pageCount < 2)
+                            Text(String(item.document.pageCount)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Button { requestPage(currentPage - 1) } label: { Label("前", systemImage: "chevron.left") }
+                                .disabled(currentPage <= 0)
+                            Spacer()
+                            Button { jump = nil; rtl.toggle() } label: { Image(systemName: "arrow.left.and.right") }
+                                .accessibilityLabel("綴じ方向切替")
+                            Spacer()
+                            Menu {
+                                ForEach(ReaderMode.allCases) { option in
+                                    Button(option.title) { jump = nil; mode = option }
+                                }
+                            } label: { Image(systemName: "book") }
+                            Spacer()
+                            Button { pageText = String(currentPage + 1); showJump = true } label: { Image(systemName: "magnifyingglass") }
+                                .accessibilityLabel("ページ移動")
+                            Spacer()
+                            Button { requestPage(currentPage + 1) } label: { Label("次", systemImage: "chevron.right") }
+                                .disabled(currentPage >= item.document.pageCount - 1)
+                        }.font(.subheadline)
+                    }.padding(.horizontal, 14).padding(.vertical, 9).background(.regularMaterial)
+                }.transition(.opacity)
             }
         }
-        .background(Color(uiColor: .secondarySystemBackground))
+        .background(values.paperBlack ? Color.black : Color.white)
         .statusBarHidden(!controlsVisible)
+        .alert("ページ移動", isPresented: $showJump) {
+            TextField("ページ番号", text: $pageText).keyboardType(.numberPad)
+            Button("移動") {
+                if let number = Int(pageText), number >= 1 { requestPage(number - 1) }
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: { Text("1〜\(item.document.pageCount)ページ") }
+        .onAppear {
+            previousIdle = UIApplication.shared.isIdleTimerDisabled
+            if keepAwake { UIApplication.shared.isIdleTimerDisabled = true }
+        }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = previousIdle }
+    }
+
+    private func requestPage(_ index: Int) {
+        let clamped = min(max(index, 0), max(0, item.document.pageCount - 1))
+        jump = PageJump(index: clamped)
+        sliderPage = Double(clamped + 1)
     }
 }
 
@@ -79,6 +158,11 @@ final class RestorablePDFView: PDFView {
 struct PDFCanvas: UIViewRepresentable {
     let document: PDFDocument
     let initialPage: Int
+    let mode: ReaderMode
+    let rtl: Bool
+    let paperBlack: Bool
+    let gap: String
+    let jump: PageJump?
     let onPage: (Int) -> Void
     let onTap: () -> Void
 
@@ -88,10 +172,15 @@ struct PDFCanvas: UIViewRepresentable {
 
     func makeUIView(context: Context) -> RestorablePDFView {
         let view = RestorablePDFView()
-        view.backgroundColor = .secondarySystemBackground
-        view.displayMode = .singlePageContinuous
-        view.displayDirection = .vertical
+        view.backgroundColor = paperBlack ? .black : .white
+        view.displayMode = mode == .vertical ? .singlePageContinuous : mode == .horizontal ? .singlePage : .twoUpContinuous
+        view.displayDirection = mode == .vertical ? .vertical : .horizontal
+        view.displaysRTL = mode != .vertical && rtl
+        view.displaysPageBreaks = gap != "none"
+        let margin: CGFloat = gap == "none" ? 0 : gap == "small" ? 2 : 6
+        view.pageBreakMargins = UIEdgeInsets(top: margin, left: margin, bottom: margin, right: margin)
         view.document = document
+        if mode == .horizontal { view.usePageViewController(true, withViewOptions: nil) }
         view.autoScales = true
         view.alpha = 0
         view.isUserInteractionEnabled = false
@@ -102,6 +191,7 @@ struct PDFCanvas: UIViewRepresentable {
     func updateUIView(_ view: RestorablePDFView, context: Context) {
         context.coordinator.onPage = onPage
         context.coordinator.onTap = onTap
+        context.coordinator.requestJump(jump)
     }
 
     static func dismantleUIView(_ view: RestorablePDFView, coordinator: Coordinator) {
@@ -116,6 +206,8 @@ struct PDFCanvas: UIViewRepresentable {
         private var restorationStarted = false
         private var restorationDone = false
         private var lastReported: Int
+        private var lastJumpID: UUID?
+        private var pendingJump: PageJump?
         private weak var view: RestorablePDFView?
         private var tap: UITapGestureRecognizer?
         private var scrollObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
@@ -183,6 +275,26 @@ struct PDFCanvas: UIViewRepresentable {
                     self.restorationDone = true
                     view.alpha = 1
                     view.isUserInteractionEnabled = true
+                    if let pending = self.pendingJump { self.requestJump(pending) }
+                }
+            }
+        }
+
+        func requestJump(_ request: PageJump?) {
+            guard let request, request.id != lastJumpID else { return }
+            guard restorationDone, let view else { pendingJump = request; return }
+            pendingJump = nil
+            lastJumpID = request.id
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view, self.view === view,
+                      let page = self.document.page(at: request.index) else { return }
+                view.go(to: page)
+                if let actual = view.currentPage {
+                    let index = self.document.index(for: actual)
+                    if index >= 0, index < self.document.pageCount, self.lastReported != index {
+                        self.lastReported = index
+                        self.onPage(index)
+                    }
                 }
             }
         }
