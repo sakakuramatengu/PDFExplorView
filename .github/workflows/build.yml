@@ -16,13 +16,18 @@ jobs:
         run: |
           xcodebuild -project PDFExplorView.xcodeproj -scheme PDFExplorView -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
       - name: Package IPA
+        id: package
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/PDFExplorView.app Payload/
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/PDFExplorView.app/Info.plist
-          zip -qry PDFExplorView_v0.1.ipa Payload
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/PDFExplorView.app/Info.plist)
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || exit 1
+          name="PDFExplorView_v${version}"
+          zip -qry "${name}.ipa" Payload
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: PDFExplorView_v0.1
-          path: PDFExplorView_v0.1.ipa
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.name }}.ipa
           if-no-files-found: error
