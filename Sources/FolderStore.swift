@@ -21,7 +21,7 @@ final class FolderAccess {
 }
 
 enum FolderError: LocalizedError {
-    case accessDenied, notDirectory, unreadablePDF, lockedPDF, emptyPDF, noResult
+    case accessDenied, notDirectory, unreadablePDF, lockedPDF, emptyPDF, noResult, invalidPath
     var errorDescription: String? {
         switch self {
         case .accessDenied: return "フォルダへのアクセスが許可されませんでした。フォルダを選択し直してください。"
@@ -30,6 +30,7 @@ enum FolderError: LocalizedError {
         case .lockedPDF: return "パスワード付きPDFは今回の検証版では未対応です。"
         case .emptyPDF: return "PDFに表示できるページがありません。"
         case .noResult: return "ファイルを読み取れませんでした。"
+        case .invalidPath: return "保存されたPDFの場所が見つからないか、ルート外の場所です。"
         }
     }
 }
@@ -44,6 +45,8 @@ struct FolderEntry: Identifiable {
 struct ReaderItem: Identifiable {
     let id = UUID()
     let name: String
+    let relativePath: String
+    let initialPage: Int
     let document: PDFDocument
     // Scope remains retained by the reader, even if the store releases its root.
     let access: FolderAccess
@@ -111,7 +114,80 @@ final class FolderStore: ObservableObject {
     @Published private(set) var isBusy = false
     @Published private(set) var status = "ルートフォルダを選択してください。"
     @Published var errorMessage: String?
-    @Published var reader: ReaderItem?
+    @Published private(set) var reader: ReaderItem?
+    @Published private(set) var readingHistory = RootReadingHistory()
+
+    private var archive = ReadingArchive()
+    private var rootIdentity: String?
+    private var canSaveArchive = true
+    private let identityKey = "pdfexplorview.rootIdentity.v1"
+    private let rootRegistryKey = "pdfexplorview.rootRegistry.v1"
+
+    init() {
+        do {
+            archive = try ReadingStorage.load()
+        } catch {
+            // Preserve undecodable existing metadata rather than silently replacing it.
+            canSaveArchive = false
+            errorMessage = "閲覧履歴を読み込めませんでした。今回は履歴の保存を停止しています。"
+        }
+    }
+
+    var viewedRecords: [ReadingRecord] {
+        readingHistory.records.values.filter { $0.viewedAt != nil }.sorted {
+            ($0.viewedAt ?? .distantPast) > ($1.viewedAt ?? .distantPast)
+        }
+    }
+
+    private func key(for url: URL) -> String? {
+        guard let root else { return nil }
+        let base = root.url.standardizedFileURL.pathComponents
+        let full = url.standardizedFileURL.pathComponents
+        guard full.count > base.count, Array(full.prefix(base.count)) == base else { return nil }
+        let relative = full.dropFirst(base.count).joined(separator: "/")
+        return RelativePDFPath.components(relative) == nil ? nil : relative
+    }
+
+    func record(for entry: FolderEntry) -> ReadingRecord? {
+        guard !entry.isFolder, let key = key(for: entry.url) else { return nil }
+        return readingHistory.records[key]
+    }
+
+    private func saveHistory() {
+        guard let rootIdentity else { return }
+        archive.roots[rootIdentity] = readingHistory
+        guard canSaveArchive else { return }
+        do {
+            try ReadingStorage.save(archive)
+        } catch {
+            canSaveArchive = false
+            errorMessage = "閲覧履歴の保存に失敗しました。"
+        }
+    }
+
+    func mark(_ entry: FolderEntry, as state: ReadStatus) {
+        guard !entry.isFolder, let key = key(for: entry.url) else { return }
+        mark(key, as: state)
+    }
+
+    func mark(_ relativePath: String, as state: ReadStatus) {
+        guard !isBusy, reader == nil, rootIdentity != nil, RelativePDFPath.components(relativePath) != nil else { return }
+        readingHistory.mark(relativePath, status: state)
+        saveHistory()
+    }
+
+    func updatePage(readerID: UUID, pageIndex: Int) {
+        guard let item = reader, item.id == readerID else { return }
+        let previous = readingHistory.records[item.relativePath]?.pageIndex
+        guard previous != pageIndex else { return }
+        readingHistory.pageChanged(item.relativePath, pageIndex: pageIndex, pageCount: item.document.pageCount)
+        saveHistory()
+    }
+
+    func closeReader() {
+        saveHistory()
+        reader = nil
+    }
 
     private let bookmarkKey = "pdfexplorview.rootBookmark.v1"
     private var root: FolderAccess?
@@ -174,6 +250,19 @@ final class FolderStore: ObservableObject {
             entries = listed
             UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
             status = restored ? "保存済みルートの復元成功" : "ルートへのアクセス成功・保存済み"
+
+            let rootPath = access.url.standardizedFileURL.path
+            var registry = UserDefaults.standard.dictionary(forKey: rootRegistryKey) as? [String: String] ?? [:]
+            let existing = restored ? UserDefaults.standard.string(forKey: identityKey) : registry[rootPath]
+            let identity = existing ?? UUID().uuidString
+            registry[rootPath] = identity
+            UserDefaults.standard.set(registry, forKey: rootRegistryKey)
+            UserDefaults.standard.set(identity, forKey: identityKey)
+            rootIdentity = identity
+            readingHistory = archive.roots[identity] ?? RootReadingHistory()
+            if restored && ReadingStorage.shouldRestore, let last = readingHistory.lastOpened {
+                openHistory(last, restoring: true)
+            }
         case .failure(let error):
             // Keep the previous successful root/bookmark, even if a new selection fails.
             if restored { status = "ルートを復元できません。フォルダを選択し直してください。" }
@@ -218,20 +307,68 @@ final class FolderStore: ObservableObject {
     }
 
     func openPDF(_ entry: FolderEntry) {
-        guard !isBusy, !entry.isFolder, let access = root else { return }
+        guard !entry.isFolder, let relativePath = key(for: entry.url) else { return }
+        open(relativePath: relativePath, url: entry.url, newPath: nil, restoring: false)
+    }
+
+    func openHistory(_ relativePath: String, restoring: Bool = false) {
+        guard !isBusy, let access = root, let parts = RelativePDFPath.components(relativePath) else { return }
+        var folderPath = [access.url]
+        var current = access.url
+        for part in parts.dropLast() {
+            current = current.appendingPathComponent(part, isDirectory: true)
+            folderPath.append(current)
+        }
+        guard let name = parts.last else { return }
+        let url = current.appendingPathComponent(name, isDirectory: false)
+        open(relativePath: relativePath, url: url, newPath: folderPath, restoring: restoring)
+    }
+
+    private func open(relativePath: String, url: URL, newPath: [URL]?, restoring: Bool) {
+        guard !isBusy, reader == nil, let access = root else { return }
         isBusy = true
         io.async {
             let result = Result {
-                let document = try withExtendedLifetime(access) {
-                    try FileReader.pdf(at: entry.url)
+                try withExtendedLifetime(access) { () throws -> (PDFDocument, [FolderEntry]?) in
+                    // Reject symlinks in any component of saved paths.
+                    if let newPath {
+                        for folder in newPath.dropFirst() {
+                            let values = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                            guard values.isDirectory == true, values.isSymbolicLink != true else {
+                                throw FolderError.invalidPath
+                            }
+                        }
+                    }
+                    let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey])
+                    guard values.isSymbolicLink != true else { throw FolderError.invalidPath }
+                    let listed: [FolderEntry]?
+                    if let parent = newPath?.last {
+                        listed = try FileReader.entries(at: parent)
+                    } else {
+                        listed = nil
+                    }
+                    let document = try FileReader.pdf(at: url)
+                    return (document, listed)
                 }
-                return ReaderItem(name: entry.name, document: document, access: access)
             }
             DispatchQueue.main.async {
                 self.isBusy = false
                 switch result {
-                case .success(let item): self.reader = item
-                case .failure(let error): self.errorMessage = error.localizedDescription
+                case .success(let (document, listed)):
+                    if let newPath, let listed {
+                        self.path = newPath
+                        self.entries = listed
+                    }
+                    let page = self.readingHistory.opened(relativePath, pageCount: document.pageCount)
+                    self.saveHistory()
+                    self.reader = ReaderItem(name: url.lastPathComponent, relativePath: relativePath,
+                                             initialPage: page, document: document, access: access)
+                case .failure(let error):
+                    if restoring {
+                        self.errorMessage = "前回のPDFを復元できませんでした。\n" + error.localizedDescription
+                    } else {
+                        self.errorMessage = error.localizedDescription
+                    }
                 }
             }
         }
