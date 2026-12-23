@@ -378,52 +378,76 @@ private struct BrowserCell: View {
     private var size: CGFloat { config.font == "small" ? 13 : config.font == "large" ? 17 : 15 }
 
     var body: some View {
-        Group {
-            if grid {
-                VStack(alignment: .leading, spacing: 3) {
-                    Button(action: open) { artwork.aspectRatio(2/3, contentMode: .fit) }.buttonStyle(.plain)
-                    titleLine
-                    metadata
-                }.frame(maxWidth: .infinity, alignment: .topLeading)
-            } else {
-                HStack(spacing: 9) {
-                    Button(action: open) {
-                        artwork.frame(width: thumbWidth, height: thumbHeight)
-                    }.buttonStyle(.plain)
-                    VStack(alignment: .leading, spacing: config.compact ? 2 : 4) {
-                        titleLine
-                        metadata
-                    }
-                    Spacer(minLength: 0)
-                    Button(action: open) {
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary).frame(width: 18, height: 28)
-                    }.buttonStyle(.plain)
-                }.padding(.vertical, config.compact ? 3 : 7)
+        cellContent
+            .overlay(alignment: .top) { nameOverlay }
+            .zIndex(showingName ? 10 : 0)
+            .task(id: thumbnailTaskID) { await loadThumbnail() }
+            .task(id: countTaskID) { await loadCount() }
+            .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private var cellContent: some View {
+        if grid { gridContent } else { listContent }
+    }
+
+    private var gridContent: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Button(action: open) { artwork.aspectRatio(2.0 / 3.0, contentMode: .fit) }
+                .buttonStyle(.plain)
+            titleLine
+            metadata
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private var listContent: some View {
+        HStack(spacing: 9) {
+            Button(action: open) {
+                artwork.frame(width: thumbWidth, height: thumbHeight)
+            }.buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: config.compact ? 2 : 4) {
+                titleLine
+                metadata
             }
+            Spacer(minLength: 0)
+            Button(action: open) {
+                Image(systemName: "chevron.right").font(.caption2)
+                    .foregroundStyle(.secondary).frame(width: 18, height: 28)
+            }.buttonStyle(.plain)
+        }.padding(.vertical, config.compact ? 3 : 7)
+    }
+
+    @ViewBuilder private var nameOverlay: some View {
+        if showingName {
+            Text(title).font(.footnote).padding(9)
+                .foregroundStyle(Color.primary)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .frame(maxWidth: 260)
+                .fixedSize(horizontal: false, vertical: true).zIndex(10)
+                .allowsHitTesting(false)
         }
-        .overlay(alignment: .top) {
-            if showingName {
-                Text(title).font(.footnote).padding(9)
-                    .foregroundStyle(Color.primary).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                    .frame(maxWidth: 260)
-                    .fixedSize(horizontal: false, vertical: true).zIndex(10)
-                    .allowsHitTesting(false)
-            }
+    }
+
+    private var thumbnailTaskID: String {
+        [entry.url.absoluteString, store.assetRevision.uuidString, String(grid), String(missing)].joined(separator: "|")
+    }
+
+    private var countTaskID: String {
+        [entry.url.absoluteString, store.assetRevision.uuidString, String(config.count), String(missing)].joined(separator: "|")
+    }
+
+    private func loadThumbnail() async {
+        image = nil
+        if !missing && (grid || !entry.isFolder) { image = await store.thumbnail(for: entry) }
+    }
+
+    private func loadCount() async {
+        count = nil
+        countFinished = false
+        if !missing && config.count && entry.isFolder {
+            let result = await store.count(for: entry)
+            if !Task.isCancelled { count = result; countFinished = true }
         }
-        .zIndex(showingName ? 10 : 0)
-        .task(id: entry.url.absoluteString + store.assetRevision.uuidString + String(grid) + String(missing)) {
-            image = nil
-            if !missing && (grid || !entry.isFolder) { image = await store.thumbnail(for: entry) }
-        }
-        .task(id: entry.url.absoluteString + store.assetRevision.uuidString + String(config.count) + String(missing)) {
-            count = nil
-            countFinished = false
-            if !missing && config.count && entry.isFolder {
-                let result = await store.count(for: entry)
-                if !Task.isCancelled { count = result; countFinished = true }
-            }
-        }
-        .accessibilityElement(children: .contain)
     }
 
     private var thumbWidth: CGFloat {
