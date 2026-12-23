@@ -35,7 +35,7 @@ struct ContentView: View {
             } else {
                 TabView(selection: $selectedTab) {
                     BrowserScreen(store: store, settings: settings, query: $historyQuery,
-                                  filter: $historyFilter, isHistory: true, isFavorites: false, chooseRoot: { showPicker = true },
+                                  filter: $historyFilter, isHistory: true, isFavorites: false, isActive: selectedTab == "history" && scenePhase == .active, chooseRoot: { showPicker = true },
                                   openLocation: { record in
                         browseQuery = ""
                         store.openLocation(record)
@@ -44,12 +44,12 @@ struct ContentView: View {
                     .tabItem { Label("閲覧履歴", systemImage: "clock.arrow.circlepath") }.tag("history")
 
                     BrowserScreen(store: store, settings: settings, query: $favoriteQuery,
-                                  filter: $favoriteFilter, isHistory: false, isFavorites: true, chooseRoot: { showPicker = true },
+                                  filter: $favoriteFilter, isHistory: false, isFavorites: true, isActive: selectedTab == "favorite" && scenePhase == .active, chooseRoot: { showPicker = true },
                                   openLocation: { _ in }, openFolder: openFolder)
                     .tabItem { Label("お気に入り", systemImage: "star") }.tag("favorite")
 
                     BrowserScreen(store: store, settings: settings, query: $browseQuery,
-                                  filter: $historyFilter, isHistory: false, isFavorites: false, chooseRoot: { showPicker = true },
+                                  filter: $historyFilter, isHistory: false, isFavorites: false, isActive: selectedTab == "browse" && scenePhase == .active, chooseRoot: { showPicker = true },
                                   openLocation: { _ in }, openFolder: openFolder)
                     .tabItem { Label("ブラウズ", systemImage: "folder") }.tag("browse")
 
@@ -61,10 +61,17 @@ struct ContentView: View {
         .preferredColorScheme(settings.colorScheme)
         .task { store.restoreIfNeeded() }
         .onChange(of: selectedTab) { tab in
-            if tab == "favorite" { store.refreshFavorites() }
+            if tab == "favorite" { store.refreshFavorites(force: true) }
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { store.refreshFavorites() }
+            if phase == .active {
+                // Refresh when returning to favorites; otherwise allow the
+                // UI to resume without forcing an expensive relocation scan.
+                if selectedTab == "favorite" { store.refreshFavorites(force: true) }
+            } else {
+                ScrollAnchors.shared.flush()
+                store.flushHistoryForBackground()
+            }
         }
         .sheet(isPresented: $showPicker) {
             FolderPicker { url in

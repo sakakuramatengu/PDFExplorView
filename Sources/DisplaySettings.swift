@@ -28,6 +28,7 @@ struct DisplayValues: Codable {
     var layout: BrowserLayout = .list
     var columns = 4
     var compact = true
+    var listThumbnails: Bool? = nil // missing in older releases = lightweight list
     var count = true
     var folderDate = true
     var fileDate = true
@@ -89,7 +90,7 @@ struct SettingsScreen: View {
                             .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
                         VStack(alignment: .leading, spacing: 3) {
                             Text("PDFExplorView").font(.headline)
-                            Text("Ver " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3"))
+                            Text("Ver " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.2"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -190,6 +191,12 @@ struct ListSettingsScreen: View {
                     ForEach(3...6, id: \.self) { Text("\($0)列").tag($0) }
                 }
                 Toggle("コンパクト表示", isOn: $settings.values.compact)
+                Toggle("リストでもPDF表紙を表示", isOn: Binding(
+                    get: { settings.values.listThumbnails ?? false },
+                    set: { settings.values.listThumbnails = $0 }
+                ))
+                Text("OFFは軽量表示です。表紙一覧では引き続き表紙を表示します。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Section("表示項目") {
                 Toggle("冊数表示", isOn: $settings.values.count)

@@ -9,11 +9,31 @@ private struct BrowserRow: Identifiable {
     var id: URL { entry.url }
 }
 
+private struct RowAnchor: Equatable {
+    let id: String
+    let y: CGFloat
+}
+
 private struct RowOffsetKey: PreferenceKey {
-    static var defaultValue: [String: CGFloat] = [:]
-    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    static var defaultValue: RowAnchor? = nil
+    static func reduce(value: inout RowAnchor?, nextValue: () -> RowAnchor?) {
+        guard let next = nextValue() else { return }
+        if value == nil || next.y < value!.y { value = next }
     }
+}
+
+private struct RowsKey: Equatable {
+    let revision: UUID
+    let context: String
+    let query: String
+    let filter: String
+    let sort: String
+    let searchRevision: UUID
+}
+
+private final class BrowserRowsCache {
+    var key: RowsKey?
+    var rows: [BrowserRow] = []
 }
 
 @MainActor
@@ -24,6 +44,7 @@ struct BrowserScreen: View {
     @Binding var filter: String
     let isHistory: Bool
     let isFavorites: Bool
+    let isActive: Bool
     let chooseRoot: () -> Void
     let openLocation: (ReadingRecord) -> Void
     let openFolder: (FolderEntry, Bool) -> Void
@@ -37,13 +58,13 @@ struct BrowserScreen: View {
         let state: ReadStatus
     }
     @State private var results: [FolderEntry] = []
+    @State private var searchRevision = UUID()
+    @State private var cachedRows = BrowserRowsCache()
     @State private var searching = false
     @State private var showListSettings = false
     @State private var positionReady = false
-    @State private var lastAnchor: String?
     @State private var anchorContext = ""
     @State private var restoreToken = UUID()
-    @AppStorage("pdfexplorview.scrollAnchors.v1") private var anchorsData = Data()
 
     private var config: DisplayValues { settings.values }
     private var contextKey: String {
@@ -52,8 +73,18 @@ struct BrowserScreen: View {
         if isFavorites { return "favorite/" + rootKey }
         return "browse/" + store.currentFolderKey
     }
-    private var searchKey: String { store.currentFolderKey + "|" + query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var searchKey: String { store.currentFolderKey + "|" + query.trimmingCharacters(in: .whitespacesAndNewlines) + "|" + String(isActive) }
     private var rows: [BrowserRow] {
+        let key = RowsKey(revision: store.rowsRevision, context: contextKey, query: query,
+                          filter: filter, sort: isFavorites ? favoriteSort : config.sort.rawValue, searchRevision: searchRevision)
+        if cachedRows.key == key { return cachedRows.rows }
+        let result = buildRows()
+        cachedRows.key = key
+        cachedRows.rows = result
+        return result
+    }
+
+    private func buildRows() -> [BrowserRow] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if isHistory {
             return store.viewedRecords.filter { record in
@@ -84,6 +115,7 @@ struct BrowserScreen: View {
         }
         let items = text.isEmpty ? store.entries : results
         let data = items.map { BrowserRow(entry: $0, record: store.record(for: $0), latest: store.lastViewed(for: $0)) }
+        if text.isEmpty && config.sort == .name { return data } // already sorted during folder I/O
         return data.sorted { a, b in
             if config.sort == .date {
                 let da = a.latest ?? .distantPast, db = b.latest ?? .distantPast
@@ -120,7 +152,13 @@ struct BrowserScreen: View {
                     Spacer()
                     Button(action: chooseRoot) { Label("ルートフォルダを選択", systemImage: "folder.badge.plus") }.buttonStyle(.borderedProminent)
                     Spacer()
-                } else { itemList }
+                } else if isActive {
+                    itemList
+                } else {
+                    // TabView can keep inactive tabs mounted. Do not build
+                    // their rows or launch asset tasks when not selected.
+                    Color.clear
+                }
             }
             .navigationBarHidden(true)
             .sheet(isPresented: $showListSettings) {
@@ -135,35 +173,50 @@ struct BrowserScreen: View {
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { statsEntry = nil } } }
                 }
             }
-            .alert(item: $batch) { request in
-                Alert(title: Text("フォルダ内を一括\(request.state.title)化"),
-                      message: Text("「\(request.entry.name)」内のPDFを、サブフォルダも含めてすべて\(request.state.title)にします。" + (request.state == .unread ? "\n保存ページは先頭に戻ります。" : "") + "\nPDF本体は変更しません。"),
-                      primaryButton: .destructive(Text("実行")) { store.markFolder(request.entry, as: request.state) },
-                      secondaryButton: .cancel(Text("キャンセル")))
+            .alert(item: $batch) { request in batchAlert(request) }
+            .onDisappear { ScrollAnchors.shared.flush() }
+            .onChange(of: isActive) { active in
+                if active { resetPosition() } else { ScrollAnchors.shared.flush() }
             }
-            .onAppear { if isFavorites { store.refreshFavorites() } }
-            .task(id: searchKey) {
-                guard isBrowse else { return }
-                let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                if q.isEmpty { results = []; searching = false; return }
-                results = []; searching = true
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                guard !Task.isCancelled else { return }
-                let found = await store.search(q)
-                guard !Task.isCancelled else { return }
-                results = found
-                searching = false
-            }
+            .task(id: searchKey) { await updateSearch() }
         }
+    }
+
+    private func batchAlert(_ request: BatchMark) -> Alert {
+        let title = "フォルダ内を一括" + request.state.title + "化"
+        var message = "「" + request.entry.name + "」内のPDFを、サブフォルダも含めてすべて" + request.state.title + "にします。"
+        if request.state == .unread { message += "\n保存ページは先頭に戻ります。" }
+        message += "\nPDF本体は変更しません。"
+        return Alert(title: Text(title), message: Text(message),
+                     primaryButton: .destructive(Text("実行")) {
+                         store.markFolder(request.entry, as: request.state)
+                     },
+                     secondaryButton: .cancel(Text("キャンセル")))
+    }
+
+    private func updateSearch() async {
+        guard isBrowse, isActive else { return }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        results = []
+        searchRevision = UUID()
+        if q.isEmpty { searching = false; return }
+        searching = true
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard !Task.isCancelled else { return }
+        let found: [FolderEntry] = await store.search(q)
+        guard !Task.isCancelled else { return }
+        results = found
+        searchRevision = UUID()
+        searching = false
     }
 
     private var header: some View {
         VStack(spacing: 7) {
             HStack(spacing: 10) {
                 if isBrowse {
-                    Button { query = ""; store.goUp() } label: { Image(systemName: "chevron.left").frame(width: 20, height: 28) }
+                    Button { query = ""; store.goUp() } label: { Image(systemName: "chevron.left").frame(width: 28, height: 36).contentShape(Rectangle()) }
                         .disabled(store.path.count <= 1 || store.isBusy).accessibilityLabel("戻る")
-                    Button { query = ""; store.goForward() } label: { Image(systemName: "chevron.right").frame(width: 20, height: 28) }
+                    Button { query = ""; store.goForward() } label: { Image(systemName: "chevron.right").frame(width: 28, height: 36).contentShape(Rectangle()) }
                         .disabled(store.forwardPaths.isEmpty || store.isBusy).accessibilityLabel("進む")
                     Menu {
                         ForEach(Array(store.path.enumerated()), id: \.offset) { index, url in
@@ -185,47 +238,14 @@ struct BrowserScreen: View {
                     let on = isHistory ? config.detail : config.count
                     Text((isHistory ? "詳細 " : "冊数 ") + (on ? "ON" : "OFF"))
                         .font(.caption2.weight(.semibold)).lineLimit(1)
-                        .padding(.horizontal, 7).padding(.vertical, 6)
+                        .padding(.horizontal, 7).frame(minHeight: 36).contentShape(Rectangle())
                         .foregroundStyle(on ? Color.accentColor : Color.secondary)
                         .background(Color.accentColor.opacity(on ? 0.10 : 0.04), in: Capsule())
                 }
                 Button { settings.values.layout = config.layout == .list ? .cover : .list } label: {
-                    Image(systemName: config.layout == .list ? "square.grid.2x2" : "list.bullet").font(.body)
+                    Image(systemName: config.layout == .list ? "square.grid.2x2" : "list.bullet").font(.body).frame(width: 34, height: 36).contentShape(Rectangle())
                 }.accessibilityLabel("表示切替")
-                Menu {
-                    if isFavorites {
-                        Picker("並び替え", selection: $favoriteSort) {
-                            Text("登録日時順").tag("added")
-                            Text("名前順").tag("name")
-                            Text("最終閲覧日時順").tag("date")
-                        }
-                    }
-                    if isBrowse {
-                        Picker("並び替え", selection: $settings.values.sort) {
-                            ForEach(BrowseSort.allCases) { Text($0.title).tag($0) }
-                        }
-                    }
-                    if !isHistory {
-                        Toggle("フォルダ閲覧日時", isOn: $settings.values.folderDate)
-                        Toggle("PDF閲覧日時", isOn: $settings.values.fileDate)
-                    }
-                    if isBrowse, let folder = store.currentFolderEntry {
-                        Divider()
-                        if store.path.count > 1 {
-                            Button(store.favorite(for: folder) == nil ? "このフォルダをお気に入りに登録" : "このフォルダのお気に入りを解除") {
-                                store.toggleFavorite(folder)
-                            }.disabled(store.favoritesBusy || store.isBusy)
-                        }
-                        Button("このフォルダの閲覧状況") { statsEntry = folder }
-                        Button("このフォルダを既読にする") { batch = BatchMark(entry: folder, state: .read) }.disabled(store.isBusy)
-                        Button("このフォルダを未読にする") { batch = BatchMark(entry: folder, state: .unread) }.disabled(store.isBusy)
-                    }
-                    Picker("表紙の列数", selection: $settings.values.columns) {
-                        ForEach(3...6, id: \.self) { Text("\($0)列").tag($0) }
-                    }
-                    Button("一覧を更新") { if isFavorites { store.refreshFavorites() } else { store.reload() } }.disabled(store.isBusy || store.rootName == nil)
-                    Button("表示項目の設定") { showListSettings = true }
-                } label: { Image(systemName: "ellipsis.circle").font(.title3) }
+                moreMenu
             }.padding(.horizontal, 12)
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -240,160 +260,338 @@ struct BrowserScreen: View {
         }.padding(.vertical, 6)
     }
 
-    private var itemList: some View {
-        let items = rows
-        return VStack(spacing: 0) {
-            HStack {
-                Text("\(items.count)件" + (isHistory ? "" : " ・ \(items.filter { $0.entry.isFolder }.count)フォルダ"))
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if !isFavorites && store.favoritesBusy { ProgressView().scaleEffect(0.7).accessibilityLabel("お気に入り処理中") }
-                if searching && isBrowse { ProgressView().scaleEffect(0.7) }
-            }.padding(.horizontal, 14).padding(.vertical, 4)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    if items.isEmpty && !store.isBusy && !searching {
-                        Text(isFavorites && store.favorites.isEmpty ? "長押しメニューからお気に入りを登録できます。" : "項目がありません").foregroundStyle(.secondary).padding(.top, 40)
-                    }
-                    if config.layout == .cover {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: min(6, max(3, config.columns))), alignment: .leading, spacing: config.compact ? 5 : 10) {
-                            ForEach(items) { row in cell(row, grid: true) }
-                        }.padding(.horizontal, 9)
-                    } else {
-                        LazyVStack(spacing: 0) {
-                            ForEach(items) { row in
-                                cell(row, grid: false)
-                                Divider().padding(.leading, 40)
-                            }
-                        }.padding(.horizontal, 12)
-                    }
-                }
-                .coordinateSpace(name: "browserScroll")
-                .onChange(of: contextKey) { _ in resetPosition() }
-                .onChange(of: config.layout) { _ in resetPosition() }
-                .onChange(of: config.columns) { _ in resetPosition() }
-                .onChange(of: config.sort) { _ in resetPosition() }
-                .onChange(of: favoriteSort) { _ in resetPosition() }
-                .onChange(of: filter) { _ in resetPosition() }
-                .onChange(of: query) { _ in resetPosition() }
-                .onChange(of: store.isBusy) { busy in if !busy { resetPosition() } }
-                .task(id: restoreToken) {
-                    guard !store.isBusy, !items.isEmpty else { return }
-                    let ctx = contextKey
-                    anchorContext = ctx
-                    positionReady = false
-                    let token = restoreToken
-                    if config.scroll && query.isEmpty,
-                       let map = try? JSONDecoder().decode([String:String].self, from: anchorsData),
-                       let saved = map[ctx], items.contains(where: { $0.id.absoluteString == saved }) {
-                        await Task.yield()
-                        guard !Task.isCancelled, token == restoreToken else { return }
-                        proxy.scrollTo(saved, anchor: .top)
-                    }
-                    try? await Task.sleep(nanoseconds: 120_000_000)
-                    guard !Task.isCancelled, token == restoreToken else { return }
-                    positionReady = true
-                }
-                .onPreferenceChange(RowOffsetKey.self) { offsets in
-                    guard config.scroll, positionReady, anchorContext == contextKey, query.isEmpty, !store.isBusy else { return }
-                    let visible = offsets.filter { $0.value >= -12 }
-                    guard let top = visible.min(by: { $0.value < $1.value })?.key, top != lastAnchor else { return }
-                    lastAnchor = top
-                    var map = (try? JSONDecoder().decode([String:String].self, from: anchorsData)) ?? [:]
-                    map[contextKey] = top
-                    if let data = try? JSONEncoder().encode(map) { anchorsData = data }
+    private var moreMenu: some View {
+        Menu {
+            if isFavorites {
+                Picker("並び替え", selection: $favoriteSort) {
+                    Text("登録日時順").tag("added")
+                    Text("名前順").tag("name")
+                    Text("最終閲覧日時順").tag("date")
                 }
             }
+            if isBrowse {
+                Picker("並び替え", selection: $settings.values.sort) {
+                    ForEach(BrowseSort.allCases) { Text($0.title).tag($0) }
+                }
+            }
+            if !isHistory {
+                Toggle("フォルダ閲覧日時", isOn: $settings.values.folderDate)
+                Toggle("PDF閲覧日時", isOn: $settings.values.fileDate)
+            }
+            if isBrowse, let folder = store.currentFolderEntry {
+                Divider()
+                if store.path.count > 1 {
+                    Button(store.favorite(for: folder) == nil ? "このフォルダをお気に入りに登録" : "このフォルダのお気に入りを解除") {
+                        store.toggleFavorite(folder)
+                    }.disabled(store.favoritesBusy || store.isBusy)
+                }
+                Button("このフォルダの閲覧状況") { statsEntry = folder }
+                Button("このフォルダを既読にする") { batch = BatchMark(entry: folder, state: .read) }.disabled(store.isBusy)
+                Button("このフォルダを未読にする") { batch = BatchMark(entry: folder, state: .unread) }.disabled(store.isBusy)
+            }
+            Picker("表紙の列数", selection: $settings.values.columns) {
+                ForEach(3...6, id: \.self) { Text("\($0)列").tag($0) }
+            }
+            Button("一覧を更新") { if isFavorites { store.refreshFavorites(force: true) } else { store.reload() } }.disabled(store.isBusy || store.rootName == nil)
+            Button("表示項目の設定") { showListSettings = true }
+        } label: { Image(systemName: "ellipsis.circle").font(.title3).frame(width: 34, height: 36).contentShape(Rectangle()) }
+    }
+
+    // A single typed reset key replaces a chain of independent onChange
+    // modifiers. The scroll view is also compiled independently of its rows.
+    private struct ScrollResetKey: Equatable {
+        let context: String
+        let layout: String
+        let columns: Int
+        let sort: String
+        let favoriteSort: String
+        let filter: String
+        let query: String
+        let busy: Bool
+        let searchRevision: UUID
+    }
+
+    private var scrollResetKey: ScrollResetKey {
+        ScrollResetKey(context: contextKey, layout: config.layout.rawValue,
+                       columns: config.columns, sort: config.sort.rawValue,
+                       favoriteSort: favoriteSort, filter: filter, query: query,
+                       busy: store.isBusy, searchRevision: searchRevision)
+    }
+
+    private var itemList: some View {
+        let items: [BrowserRow] = rows
+        return VStack(spacing: 0) {
+            listSummary(items)
+            GeometryReader { geometry in
+                scrollArea(items, width: geometry.size.width)
+            }
         }
+    }
+
+    private func listSummary(_ items: [BrowserRow]) -> some View {
+        let folders = items.filter { $0.entry.isFolder }.count
+        let countText = isHistory ? "\(items.count)件" : "\(items.count)件 ・ \(folders)フォルダ"
+        return HStack {
+            Text(countText).font(.caption).foregroundStyle(Color.secondary)
+            Spacer()
+            if !isFavorites && store.favoritesBusy {
+                ProgressView().scaleEffect(0.7).accessibilityLabel("お気に入り処理中")
+            }
+            if searching && isBrowse { ProgressView().scaleEffect(0.7) }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 4)
+    }
+
+    private func scrollArea(_ items: [BrowserRow], width: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            scrollBody(items, width: width)
+                .coordinateSpace(name: "browserScroll")
+                .onChange(of: scrollResetKey) { _ in resetPosition() }
+                .task(id: restoreToken) { await restorePosition(proxy, items: items) }
+                .onPreferenceChange(RowOffsetKey.self) { anchor in recordPosition(anchor) }
+        }
+    }
+
+    private func scrollBody(_ items: [BrowserRow], width: CGFloat) -> some View {
+        ScrollView {
+            if items.isEmpty && !store.isBusy && !searching {
+                Text(isFavorites && store.favorites.isEmpty ? "長押しメニューからお気に入りを登録できます。" : "項目がありません")
+                    .foregroundStyle(Color.secondary)
+                    .padding(.top, 40)
+            }
+            scrollRows(items, width: width)
+        }
+    }
+
+    @ViewBuilder
+    private func scrollRows(_ items: [BrowserRow], width: CGFloat) -> some View {
+        if config.layout == .cover {
+            coverRows(items, width: width)
+        } else {
+            listRows(items, width: width)
+        }
+    }
+
+    private func coverRows(_ items: [BrowserRow], width: CGFloat) -> some View {
+        let columns: [GridItem] = Array(repeating: GridItem(.flexible(), spacing: 5),
+                                        count: min(6, max(3, config.columns)))
+        let cellWidth = gridCellWidth(width)
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: config.compact ? 5 : 10) {
+            ForEach(items) { row in cell(row, grid: true, availableWidth: cellWidth) }
+        }
+        .padding(.horizontal, 9)
+    }
+
+    private func listRows(_ items: [BrowserRow], width: CGFloat) -> some View {
+        let cellWidth = max(0, width - 24)
+        return LazyVStack(spacing: 0) {
+            ForEach(items) { row in
+                cell(row, grid: false, availableWidth: cellWidth)
+                Divider().padding(.leading, 40)
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func restorePosition(_ proxy: ScrollViewProxy, items: [BrowserRow]) async {
+        guard isActive, !store.isBusy, !items.isEmpty else { return }
+        let ctx = contextKey
+        anchorContext = ctx
+        positionReady = false
+        let token = restoreToken
+        if config.scroll && query.isEmpty,
+           let saved = ScrollAnchors.shared.anchor(for: ctx),
+           items.contains(where: { $0.id.absoluteString == saved }) {
+            await Task.yield()
+            guard !Task.isCancelled, token == restoreToken else { return }
+            proxy.scrollTo(saved, anchor: .top)
+        }
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        guard !Task.isCancelled, token == restoreToken else { return }
+        positionReady = true
+    }
+
+    private func recordPosition(_ anchor: RowAnchor?) {
+        guard isActive, config.scroll, positionReady, anchorContext == contextKey,
+              query.isEmpty, !store.isBusy, let anchor else { return }
+        ScrollAnchors.shared.record(anchor.id, for: contextKey)
+    }
+
+    private func gridCellWidth(_ width: CGFloat) -> CGFloat {
+        let columns = CGFloat(min(6, max(3, config.columns)))
+        return max(0, (width - 18 - (columns - 1) * 5) / columns)
     }
 
     private func resetPosition() {
         positionReady = false
-        lastAnchor = nil
         restoreToken = UUID()
     }
 
-    private func cell(_ row: BrowserRow, grid: Bool) -> some View {
+    private func cell(_ row: BrowserRow, grid: Bool, availableWidth: CGFloat) -> some View {
         let missing = row.favorite.map { store.missingFavorites.contains($0.id) } ?? false
-        return BrowserCell(store: store, row: row, config: config, grid: grid, isHistory: isHistory, missing: missing) {
-            guard !missing else { store.errorMessage = "保存場所を確認できません。お気に入り一覧を更新してください。"; return }
-            guard !isFavorites || !store.favoritesBusy else { return }
-            if row.entry.isFolder {
-                query = ""
-                if isFavorites { openFolder(row.entry, false) }
-                else { store.enter(row.entry) }
-            } else if let record = row.record, isHistory {
-                store.openHistory(record.relativePath)
-            } else { store.openPDF(row.entry) }
+        let favorite = row.favorite ?? store.favorite(for: row.entry)
+        return BrowserCell(store: store, row: row, config: config, grid: grid, isHistory: isHistory,
+                           missing: missing, isFavorite: favorite != nil, assetRevision: store.assetRevision,
+                           assetsActive: isActive && !store.isBusy, availableWidth: availableWidth) {
+            activateRow(row, missing: missing)
         }
         .disabled(store.isBusy)
-        .contextMenu {
-            if !missing && (!isFavorites || !store.favoritesBusy) {
-                if row.entry.isFolder {
-                    Button("フォルダを開く") { query = ""; if isFavorites { openFolder(row.entry, false) } else { store.enter(row.entry) } }
-                    Button("閲覧状況集計") { statsEntry = row.entry }
-                    Button("既読にする（配下すべて）") { batch = BatchMark(entry: row.entry, state: .read) }
-                    Button("未読にする（配下すべて）") { batch = BatchMark(entry: row.entry, state: .unread) }
-                } else {
-                    Button("既読にする") { store.mark(row.entry, as: .read) }
-                    Button("未読にする") { store.mark(row.entry, as: .unread) }
-                    if let record = row.record, isHistory {
-                        Button("保存先フォルダを開く") { openLocation(record) }
-                    } else if isFavorites {
-                        Button("保存先フォルダを開く") { openFolder(row.entry, true) }
-                    }
-                }
-            }
-            if let favorite = row.favorite ?? store.favorite(for: row.entry) {
-                Button { store.removeFavorite(favorite) } label: { Label("お気に入りを解除", systemImage: "star.slash") }
+        .contextMenu { contextActions(row, missing: missing, favorite: favorite) }
+        .id(row.id.absoluteString)
+        .background { anchorMarker(row) }
+    }
+
+    private func activateRow(_ row: BrowserRow, missing: Bool) {
+        guard !missing else {
+            store.errorMessage = "保存場所を確認できません。お気に入り一覧を更新してください。"
+            return
+        }
+        guard !isFavorites || !store.favoritesBusy else { return }
+        if row.entry.isFolder {
+            query = ""
+            if isFavorites { openFolder(row.entry, false) }
+            else { store.enter(row.entry) }
+        } else if let record = row.record, isHistory {
+            store.openHistory(record.relativePath)
+        } else { store.openPDF(row.entry) }
+    }
+
+    @ViewBuilder
+    private func contextActions(_ row: BrowserRow, missing: Bool, favorite: FavoriteRecord?) -> some View {
+        if !missing && (!isFavorites || !store.favoritesBusy) {
+            if row.entry.isFolder {
+                folderActions(row)
             } else {
-                Button { store.toggleFavorite(row.entry) } label: { Label("お気に入りに登録", systemImage: "star") }
-                    .disabled(store.favoritesBusy)
+                fileActions(row)
             }
         }
-        .id(row.id.absoluteString)
-        .background(GeometryReader { g in
-            Color.clear.preference(key: RowOffsetKey.self, value: [row.id.absoluteString: g.frame(in: .named("browserScroll")).minY])
-        })
+        if let favorite {
+            Button { store.removeFavorite(favorite) } label: { Label("お気に入りを解除", systemImage: "star.slash") }
+        } else {
+            Button { store.toggleFavorite(row.entry) } label: { Label("お気に入りに登録", systemImage: "star") }
+                .disabled(store.favoritesBusy)
+        }
+    }
+
+    @ViewBuilder
+    private func folderActions(_ row: BrowserRow) -> some View {
+        Button("フォルダを開く") { activateRow(row, missing: false) }
+        Button("閲覧状況集計") { statsEntry = row.entry }
+        Button("既読にする（配下すべて）") { batch = BatchMark(entry: row.entry, state: .read) }
+        Button("未読にする（配下すべて）") { batch = BatchMark(entry: row.entry, state: .unread) }
+    }
+
+    @ViewBuilder
+    private func fileActions(_ row: BrowserRow) -> some View {
+        Button("既読にする") { store.mark(row.entry, as: .read) }
+        Button("未読にする") { store.mark(row.entry, as: .unread) }
+        if let record = row.record, isHistory {
+            Button("保存先フォルダを開く") { openLocation(record) }
+        } else if isFavorites {
+            Button("保存先フォルダを開く") { openFolder(row.entry, true) }
+        }
+    }
+
+    @ViewBuilder
+    private func anchorMarker(_ row: BrowserRow) -> some View {
+        if isActive && config.scroll && query.isEmpty {
+            GeometryReader { geometry in
+                let y = geometry.frame(in: .named("browserScroll")).minY
+                let anchor: RowAnchor? = y >= -12 ? RowAnchor(id: row.id.absoluteString, y: y) : nil
+                Color.clear.preference(key: RowOffsetKey.self, value: anchor)
+            }
+        }
     }
 }
 
 @MainActor
 private struct BrowserCell: View {
-    @ObservedObject var store: FolderStore
+    // The parent supplies a snapshot. A cell must not subscribe independently
+    // to every unrelated store change.
+    let store: FolderStore
     let row: BrowserRow
     let config: DisplayValues
     let grid: Bool
     let isHistory: Bool
     let missing: Bool
+    let isFavorite: Bool
+    let assetRevision: UUID
+    let assetsActive: Bool
+    let availableWidth: CGFloat
     let open: () -> Void
     @State private var image: UIImage?
     @State private var count: Int?
     @State private var countFinished = false
     @GestureState private var showingName = false
-    @State private var textWidth: CGFloat = 0
-    @State private var titleWidth: CGFloat = 0
     private var entry: FolderEntry { row.entry }
     private var title: String { isHistory && !(row.record?.parentName.isEmpty ?? true) ? (row.record?.parentName ?? entry.name) : entry.name }
     private var size: CGFloat { config.font == "small" ? 13 : config.font == "large" ? 17 : 15 }
 
+    // Use typed task IDs, instead of a long overloaded String concatenation
+    // inside the SwiftUI body. Each subview is type-checked independently.
+    private struct AssetRequest: Equatable {
+        let url: URL
+        let revision: UUID
+        let enabled: Bool
+    }
+
+    private var thumbnailRequest: AssetRequest {
+        let show = grid || (!entry.isFolder && config.listThumbnails == true)
+        return AssetRequest(url: entry.url, revision: assetRevision,
+                            enabled: assetsActive && !missing && show)
+    }
+
+    private var countRequest: AssetRequest {
+        let show = assetsActive && !missing && config.count && entry.isFolder
+        return AssetRequest(url: entry.url, revision: assetRevision, enabled: show)
+    }
+
     var body: some View {
-        cellContent
-            .overlay(alignment: .top) { nameOverlay }
-            .zIndex(showingName ? 10 : 0)
-            .task(id: thumbnailTaskID) { await loadThumbnail() }
-            .task(id: countTaskID) { await loadCount() }
+        decoratedContent
+            .task(id: thumbnailRequest) { await loadThumbnail() }
+            .task(id: countRequest) { await loadCount() }
             .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder private var cellContent: some View {
+    private func loadThumbnail() async {
+        image = nil
+        guard thumbnailRequest.enabled else { return }
+        try? await Task.sleep(nanoseconds: 140_000_000)
+        guard !Task.isCancelled else { return }
+        let result: UIImage? = await store.thumbnail(for: entry)
+        if !Task.isCancelled { image = result }
+    }
+
+    private func loadCount() async {
+        count = nil
+        countFinished = false
+        guard countRequest.enabled else { return }
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        guard !Task.isCancelled else { return }
+        let result: Int? = await store.count(for: entry)
+        if !Task.isCancelled {
+            count = result
+            countFinished = true
+        }
+    }
+
+    private var decoratedContent: some View {
+        rowContent
+            .overlay(alignment: .top) { namePopup }
+            .zIndex(showingName ? 10 : 0)
+    }
+
+    @ViewBuilder
+    private var rowContent: some View {
         if grid { gridContent } else { listContent }
     }
 
     private var gridContent: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Button(action: open) { artwork.aspectRatio(2.0 / 3.0, contentMode: .fit) }
-                .buttonStyle(.plain)
+            Button(action: open) {
+                artwork.aspectRatio(CGFloat(2) / CGFloat(3), contentMode: .fit)
+            }.buttonStyle(.plain)
             titleLine
             metadata
         }
@@ -410,43 +608,32 @@ private struct BrowserCell: View {
                 metadata
             }
             Spacer(minLength: 0)
-            Button(action: open) {
-                Image(systemName: "chevron.right").font(.caption2)
-                    .foregroundStyle(.secondary).frame(width: 18, height: 28)
-            }.buttonStyle(.plain)
-        }.padding(.vertical, config.compact ? 3 : 7)
+            openArrow
+        }
+        .padding(.vertical, config.compact ? 3 : 7)
     }
 
-    @ViewBuilder private var nameOverlay: some View {
+    private var openArrow: some View {
+        Button(action: open) {
+            Image(systemName: "chevron.right")
+                .font(.caption2)
+                .foregroundStyle(Color.secondary)
+                .frame(width: 18, height: 28)
+        }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var namePopup: some View {
         if showingName {
-            Text(title).font(.footnote).padding(9)
+            Text(title)
+                .font(.footnote)
+                .padding(9)
                 .foregroundStyle(Color.primary)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                 .frame(maxWidth: 260)
-                .fixedSize(horizontal: false, vertical: true).zIndex(10)
+                .fixedSize(horizontal: false, vertical: true)
+                .zIndex(10)
                 .allowsHitTesting(false)
-        }
-    }
-
-    private var thumbnailTaskID: String {
-        [entry.url.absoluteString, store.assetRevision.uuidString, String(grid), String(missing)].joined(separator: "|")
-    }
-
-    private var countTaskID: String {
-        [entry.url.absoluteString, store.assetRevision.uuidString, String(config.count), String(missing)].joined(separator: "|")
-    }
-
-    private func loadThumbnail() async {
-        image = nil
-        if !missing && (grid || !entry.isFolder) { image = await store.thumbnail(for: entry) }
-    }
-
-    private func loadCount() async {
-        count = nil
-        countFinished = false
-        if !missing && config.count && entry.isFolder {
-            let result = await store.count(for: entry)
-            if !Task.isCancelled { count = result; countFinished = true }
         }
     }
 
@@ -468,24 +655,29 @@ private struct BrowserCell: View {
             }
         }.clipped()
         .overlay(alignment: .topTrailing) {
-            if store.favorite(for: entry) != nil {
+            if isFavorite {
                 Image(systemName: "star.fill").font(.system(size: grid ? 12 : 10))
                     .foregroundStyle(.orange).padding(3)
                     .background(.regularMaterial, in: Circle())
             }
         }
     }
+    private var needsNameInfo: Bool {
+        let fontSize = grid ? max(10, size - 4) : size
+        let actualWidth = (title as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: fontSize)]).width
+        let space = grid ? availableWidth : availableWidth - thumbWidth - 42
+        return actualWidth > max(0, space - 14)
+    }
+
     private var titleLine: some View {
         HStack(spacing: 2) {
             Button(action: open) {
                 Text(title).font(.system(size: grid ? max(10, size - 4) : size))
                     .foregroundStyle(Color.primary).lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(GeometryReader { g in Color.clear.onAppear { textWidth = g.size.width }.onChange(of: g.size.width) { textWidth = $0 } })
-                    .background(Text(title).font(.system(size: grid ? max(10, size - 4) : size)).fixedSize()
-                        .background(GeometryReader { g in Color.clear.onAppear { titleWidth = g.size.width }.onChange(of: g.size.width) { titleWidth = $0 } }).hidden())
+
             }.buttonStyle(.plain)
-            if titleWidth > textWidth + 1 {
+            if needsNameInfo {
                 Image(systemName: "info.circle").font(.system(size: grid ? 11 : 13)).foregroundStyle(.secondary)
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0).updating($showingName) { _, state, _ in state = true })
@@ -496,40 +688,106 @@ private struct BrowserCell: View {
     private func dateText(_ date: Date?) -> String {
         date?.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute()) ?? "未閲覧"
     }
+    private var metadataFontSize: CGFloat {
+        grid ? 9 : max(10, size - 3)
+    }
+
     private var metadata: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if missing {
-                Text("保存場所を確認できません").foregroundStyle(.orange).lineLimit(2)
-            } else if isHistory, let record = row.record {
-                Text(record.name + " ・ " + dateText(record.viewedAt)).lineLimit(1)
-                    .onTapGesture(perform: open)
-                if config.detail {
-                    Text("\(record.pageIndex + 1)/\(record.pageCount)ページ ・ \(record.status.title)").lineLimit(1)
-                    ProgressView(value: Double(record.status == .read ? record.pageCount : record.pageIndex + 1),
-                                 total: Double(max(1, record.pageCount))).tint(.accentColor)
-                }
-            } else if entry.isFolder {
-                if config.count { Text(count.map { "\($0)冊" } ?? (countFinished ? "—冊" : "…冊")).lineLimit(1) }
-                if config.folderDate, let date = row.latest { Text(dateText(date)).lineLimit(1) }
-                if let favorite = row.favorite, !favorite.parentName.isEmpty { Text(favorite.parentName).lineLimit(1) }
-            } else {
-                if let favorite = row.favorite, !favorite.parentName.isEmpty { Text(favorite.parentName).lineLimit(1) }
-                let state = row.record?.status ?? .unread
-                let sizeText = entry.byteSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
-                if config.fileDate || (config.size && sizeText != nil) {
-                    Text([config.fileDate ? dateText(row.latest) : nil, config.size ? sizeText : nil].compactMap { $0 }.joined(separator: " ・ ")).lineLimit(1)
-                }
-                if config.status || (config.page && (row.record?.pageCount ?? 0) > 0 && state != .unread) {
-                    HStack(spacing: 4) {
-                        if config.status { Text(state.title).foregroundStyle(state == .read ? Color.green : state == .reading ? Color.accentColor : Color.secondary) }
-                        if config.page, let record = row.record, record.pageCount > 0, state != .unread {
-                            Text("\(record.pageIndex + 1)/\(record.pageCount)")
-                        }
-                    }.lineLimit(1)
-                }
-            }
-        }.font(.system(size: grid ? 9 : max(10, size - 3))).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            metadataContent
+        }
+        .font(.system(size: metadataFontSize))
+        .foregroundStyle(Color.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onTapGesture(perform: open)
+    }
+
+    @ViewBuilder
+    private var metadataContent: some View {
+        if missing {
+            Text("保存場所を確認できません").foregroundStyle(Color.orange).lineLimit(2)
+        } else if isHistory, let record = row.record {
+            historyMetadata(record)
+        } else if entry.isFolder {
+            folderMetadata
+        } else {
+            fileMetadata
+        }
+    }
+
+    @ViewBuilder
+    private func historyMetadata(_ record: ReadingRecord) -> some View {
+        Text(record.name + " ・ " + dateText(record.viewedAt)).lineLimit(1)
             .onTapGesture(perform: open)
+        if config.detail {
+            Text("\(record.pageIndex + 1)/\(record.pageCount)ページ ・ \(record.status.title)").lineLimit(1)
+            historyProgress(record)
+        }
+    }
+
+    private func historyProgress(_ record: ReadingRecord) -> some View {
+        let value = Double(record.status == .read ? record.pageCount : record.pageIndex + 1)
+        let total = Double(max(1, record.pageCount))
+        return ProgressView(value: value, total: total).tint(Color.accentColor)
+    }
+
+    private var countLabel: String {
+        if let count { return "\(count)冊" }
+        return countFinished ? "—冊" : "…冊"
+    }
+
+    @ViewBuilder
+    private var folderMetadata: some View {
+        if config.count { Text(countLabel).lineLimit(1) }
+        if config.folderDate, let date = row.latest { Text(dateText(date)).lineLimit(1) }
+        favoriteParent
+    }
+
+    @ViewBuilder
+    private var favoriteParent: some View {
+        if let favorite = row.favorite, !favorite.parentName.isEmpty {
+            Text(favorite.parentName).lineLimit(1)
+        }
+    }
+
+    private var fileState: ReadStatus { row.record?.status ?? .unread }
+
+    private var fileDateAndSize: String? {
+        var parts: [String] = []
+        if config.fileDate { parts.append(dateText(row.latest)) }
+        if config.size, let bytes = entry.byteSize {
+            let formatted = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+            parts.append(formatted)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ・ ")
+    }
+
+    private var showPage: Bool {
+        config.page && (row.record?.pageCount ?? 0) > 0 && fileState != .unread
+    }
+
+    private var stateColor: Color {
+        switch fileState {
+        case .read: return .green
+        case .reading: return .accentColor
+        case .unread: return .secondary
+        }
+    }
+
+    @ViewBuilder
+    private var fileMetadata: some View {
+        favoriteParent
+        if let info = fileDateAndSize { Text(info).lineLimit(1) }
+        if config.status || showPage { fileStatusLine }
+    }
+
+    private var fileStatusLine: some View {
+        HStack(spacing: 4) {
+            if config.status { Text(fileState.title).foregroundStyle(stateColor) }
+            if showPage, let record = row.record {
+                Text("\(record.pageIndex + 1)/\(record.pageCount)")
+            }
+        }
+        .lineLimit(1)
     }
 }

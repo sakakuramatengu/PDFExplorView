@@ -76,32 +76,44 @@ enum LibraryFiles {
     }
 
     static func scan(_ folder: URL) throws -> LibraryInventory {
-        try FileReader.coordinated(folder) { actual in
-            var result = LibraryInventory()
-            let fm = FileManager.default
-            guard let enumerator = fm.enumerator(at: actual, includingPropertiesForKeys: Array(keys),
-                    options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, _ in
-                        result.incomplete = true; return true
-                    }) else { throw FolderError.noResult }
-            for case let url as URL in enumerator {
-                do {
-                    let values = try url.resourceValues(forKeys: keys)
-                    if values.isSymbolicLink == true { enumerator.skipDescendants(); continue }
-                    // A file provider may coordinate at an alias URL. Map each
-                    // result back under the already-authorized directory.
-                    guard let relativePath = relative(url, root: actual), !relativePath.isEmpty else {
-                        result.incomplete = true; enumerator.skipDescendants(); continue
+        var result = LibraryInventory()
+        var pending = [folder]
+        let scanKeys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isPackageKey, .fileSizeKey]
+        // Avoid holding a coordinated read on the root for a deep scan.
+        while let next = pending.popLast() {
+            do {
+                let batch: ([FolderEntry], [URL], Bool) = try autoreleasepool {
+                    try FileReader.coordinated(next) { actual in
+                        var entries: [FolderEntry] = []
+                        var directories: [URL] = []
+                        var incomplete = false
+                        let urls = try FileManager.default.contentsOfDirectory(at: actual, includingPropertiesForKeys: Array(scanKeys), options: [.skipsHiddenFiles])
+                        for url in urls {
+                            do {
+                                let values = try url.resourceValues(forKeys: scanKeys)
+                                if values.isSymbolicLink == true { continue }
+                                let mapped = next.appendingPathComponent(url.lastPathComponent, isDirectory: values.isDirectory == true)
+                                if values.isDirectory == true {
+                                    entries.append(FolderEntry(url: mapped, isFolder: true))
+                                    if values.isPackage != true { directories.append(mapped) }
+                                } else if values.isRegularFile == true, url.pathExtension.lowercased() == "pdf" {
+                                    entries.append(FolderEntry(url: mapped, isFolder: false, byteSize: values.fileSize))
+                                }
+                            } catch { incomplete = true }
+                        }
+                        return (entries, directories, incomplete)
                     }
-                    let mapped = relativePath.components(separatedBy: "/").reduce(folder) { $0.appendingPathComponent($1) }
-                    if values.isDirectory == true { result.entries.append(FolderEntry(url: mapped, isFolder: true)) }
-                    else if values.isRegularFile == true, url.pathExtension.lowercased() == "pdf" {
-                        result.entries.append(FolderEntry(url: mapped, isFolder: false, byteSize: values.fileSize))
-                    }
-                } catch { result.incomplete = true; enumerator.skipDescendants() }
+                }
+                result.entries.append(contentsOf: batch.0)
+                pending.append(contentsOf: batch.1)
+                result.incomplete = result.incomplete || batch.2
+            } catch {
+                if next == folder { throw error }
+                result.incomplete = true
             }
-            result.scannedAt = Date()
-            return result
         }
+        result.scannedAt = Date()
+        return result
     }
 
     private static func identity(_ value: Any?) -> String? {

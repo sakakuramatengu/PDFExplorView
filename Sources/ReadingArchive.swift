@@ -151,3 +151,46 @@ enum RelativePDFPath {
         return parts
     }
 }
+
+// Serial, coalescing writer. A page turn or folder navigation never waits
+// for JSON encoding or an atomic disk write on the main thread.
+final class ReadingWriter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "PDFExplorView.historyWriter", qos: .userInitiated)
+    private var pending: ReadingArchive?
+    private var callbacks: [(Result<Void, Error>) -> Void] = []
+    private var running = false
+
+    func enqueue(_ snapshot: ReadingArchive, completion: @escaping (Result<Void, Error>) -> Void) {
+        lock.lock()
+        pending = snapshot
+        callbacks.append(completion)
+        let start = !running
+        if start { running = true }
+        lock.unlock()
+        if start { queue.async { self.drain() } }
+    }
+
+    private func drain() {
+        while true {
+            lock.lock()
+            guard let snapshot = pending else {
+                running = false
+                lock.unlock()
+                return
+            }
+            pending = nil
+            let done = callbacks
+            callbacks.removeAll(keepingCapacity: true)
+            lock.unlock()
+            let result = Result { try ReadingStorage.save(snapshot) }
+            DispatchQueue.main.async { for callback in done { callback(result) } }
+        }
+    }
+
+    // A lifecycle background task can wait for pending writes without
+    // blocking the main thread or the PDF view.
+    func whenDrained(_ completion: @escaping () -> Void) {
+        queue.async { DispatchQueue.main.async { completion() } }
+    }
+}
