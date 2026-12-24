@@ -220,7 +220,10 @@ struct BrowserScreen: View {
             }
             .onChange(of: store.rootIdentity) { _ in
                 if isBrowse { query = "" }
+                cachedRows.key = nil
+                cachedRows.visibleAnchor = nil
                 results = []
+                dragMove = nil
                 selecting = false
                 selected.removeAll()
                 editing = nil
@@ -302,7 +305,7 @@ struct BrowserScreen: View {
                         Button("ルートフォルダ変更", action: chooseRoot)
                     } label: {
                         HStack(spacing: 3) {
-                            Text(store.currentFolderName).font(.headline).lineLimit(1)
+                            Text(store.path.count == 1 ? (store.rootName ?? store.currentFolderName) : store.currentFolderName).font(.headline).lineLimit(1)
                             Image(systemName: "chevron.down").font(.caption2)
                         }.foregroundStyle(Color.primary)
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -420,6 +423,8 @@ struct BrowserScreen: View {
             }
             GeometryReader { geometry in
                 scrollArea(items, width: geometry.size.width)
+                    // A different library must not inherit the old lazy scroll viewport.
+                    .id(store.rootIdentity ?? "no-root")
             }
         }
     }
@@ -513,12 +518,13 @@ struct BrowserScreen: View {
         anchorContext = ctx
         positionReady = false
         let token = restoreToken
-        if config.scroll && query.isEmpty,
-           let saved = ScrollAnchors.shared.anchor(for: ctx),
-           items.contains(where: { $0.id.absoluteString == saved }) {
+        let saved = config.scroll && query.isEmpty ? ScrollAnchors.shared.anchor(for: ctx) : nil
+        let target = saved.flatMap { id in items.contains(where: { $0.id.absoluteString == id }) ? id : nil }
+            ?? items.first?.id.absoluteString
+        if let target {
             await Task.yield()
-            guard !Task.isCancelled, token == restoreToken else { return }
-            proxy.scrollTo(saved, anchor: .top)
+            guard !Task.isCancelled, token == restoreToken, ctx == contextKey, !store.isBusy else { return }
+            proxy.scrollTo(target, anchor: .top)
         }
         try? await Task.sleep(nanoseconds: 120_000_000)
         guard !Task.isCancelled, token == restoreToken else { return }
