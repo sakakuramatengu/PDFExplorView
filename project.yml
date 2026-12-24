@@ -10,10 +10,10 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.pdfexplorview
-        MARKETING_VERSION: '1.3.2'
-        CURRENT_PROJECT_VERSION: '9'
+        MARKETING_VERSION: '1.4'
+        CURRENT_PROJECT_VERSION: '10'
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: PDFExplorView
+        INFOPLIST_KEY_CFBundleDisplayName: BookExView
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         SWIFT_VERSION: '5.0'
