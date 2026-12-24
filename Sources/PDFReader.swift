@@ -53,7 +53,7 @@ struct PDFReaderView: View {
         ZStack(alignment: .top) {
             PDFCanvas(document: item.document, initialPage: currentPage,
                       mode: mode, rtl: rtl, paperBlack: values.paperBlack, gap: values.gap, jump: jump,
-                      onPage: { index in
+                      onEndSwipe: { advance(1) }, onPage: { index in
                 currentPage = index
                 if !sliding { sliderPage = Double(index + 1) }
                 onPage(index)
@@ -69,6 +69,14 @@ struct PDFReaderView: View {
             .id(mode.rawValue + String(rtl))
             .ignoresSafeArea(edges: .bottom)
 
+            if !controlsVisible && mode == .vertical && currentPage == item.document.pageCount - 1 {
+                VStack {
+                    Spacer()
+                    Button("次の巻へ") { advance(1) }
+                        .buttonStyle(.borderedProminent)
+                        .padding(.bottom, 16)
+                }
+            }
             if controlsVisible {
                 VStack(spacing: 0) {
                     VStack(spacing: 4) {
@@ -150,7 +158,7 @@ struct PDFReaderView: View {
             Button("一覧に戻る", action: onClose)
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text(nextName.map { "次の巻：\($0)" } ?? "")
+            Text(nextName.map { "「\(item.name)」の最終ページです。次の巻：\($0)" } ?? "")
         }
         .onAppear {
             previousIdle = UIApplication.shared.isIdleTimerDisabled
@@ -198,6 +206,7 @@ struct PDFCanvas: UIViewRepresentable {
     let paperBlack: Bool
     let gap: String
     let jump: PageJump?
+    let onEndSwipe: () -> Void
     let onPage: (Int) -> Void
     let onTap: (CGFloat) -> Void
 
@@ -220,6 +229,7 @@ struct PDFCanvas: UIViewRepresentable {
         view.alpha = 0
         view.isUserInteractionEnabled = false
         context.coordinator.attach(to: view)
+        context.coordinator.configureEndSwipe(horizontal: mode != .vertical, rtl: rtl, action: onEndSwipe)
         return view
     }
 
@@ -245,6 +255,10 @@ struct PDFCanvas: UIViewRepresentable {
         private var pendingJump: PageJump?
         private weak var view: RestorablePDFView?
         private var tap: UITapGestureRecognizer?
+        private var endPan: UIPanGestureRecognizer?
+        private var endStart = false
+        private var endRTL = true
+        private var endAction: (() -> Void)?
         private var scrollObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
         private var lastScrollMotion: TimeInterval = -.infinity
         // A brief settling period rejects a touch that merely stops inertia,
@@ -280,11 +294,41 @@ struct PDFCanvas: UIViewRepresentable {
             tap = singleTap
         }
 
+        func configureEndSwipe(horizontal: Bool, rtl: Bool, action: @escaping () -> Void) {
+            guard horizontal, let view else { return }
+            endRTL = rtl
+            endAction = action
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(endPanned(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = false
+            pan.delegate = self
+            view.addGestureRecognizer(pan)
+            endPan = pan
+        }
+
+        @objc private func endPanned(_ pan: UIPanGestureRecognizer) {
+            guard let view else { return }
+            if pan.state == .began {
+                endStart = view.currentPage.map { document.index(for: $0) == document.pageCount - 1 } ?? false
+            } else if pan.state == .ended {
+                let delta = pan.translation(in: view)
+                if endStart && abs(delta.x) > 65 && abs(delta.x) > abs(delta.y) * 1.5 &&
+                    (endRTL ? delta.x > 0 : delta.x < 0) &&
+                    view.currentPage.map({ document.index(for: $0) == document.pageCount - 1 }) == true {
+                    endAction?()
+                }
+                endStart = false
+            } else if pan.state == .cancelled || pan.state == .failed {
+                endStart = false
+            }
+        }
+
         func detach() {
             NotificationCenter.default.removeObserver(self)
             for observation in scrollObservations.values { observation.invalidate() }
             scrollObservations.removeAll()
             if let tap { view?.removeGestureRecognizer(tap) }
+            if let endPan { view?.removeGestureRecognizer(endPan) }
             view?.onLayout = nil
             view = nil
         }
@@ -396,6 +440,10 @@ struct PDFCanvas: UIViewRepresentable {
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === endPan {
+                guard let view, let page = view.currentPage else { return false }
+                return restorationDone && document.index(for: page) == document.pageCount - 1 && view.scaleFactor <= view.scaleFactorForSizeToFit * 1.05
+            }
             guard gestureRecognizer === tap else { return true }
             return isStationary()
         }
@@ -407,7 +455,8 @@ struct PDFCanvas: UIViewRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
             // A pan/pinch must not also be interpreted as a single tap.
-            !(otherGestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is UIPinchGestureRecognizer)
+            if gestureRecognizer === endPan || otherGestureRecognizer === endPan { return !(gestureRecognizer is UIPinchGestureRecognizer || otherGestureRecognizer is UIPinchGestureRecognizer) }
+            return !(otherGestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is UIPinchGestureRecognizer)
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
