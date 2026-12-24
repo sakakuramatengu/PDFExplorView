@@ -75,6 +75,7 @@ struct BrowserScreen: View {
     @State private var cachedRows = BrowserRowsCache()
     @State private var searching = false
     @State private var showListSettings = false
+    @State private var showRootManagement = false
     @State private var positionReady = false
     @State private var anchorContext = ""
     @State private var restoreToken = UUID()
@@ -143,6 +144,34 @@ struct BrowserScreen: View {
         NavigationStack {
             VStack(spacing: 0) {
                 header
+                if isBrowse {
+                    HStack {
+                        Menu {
+                            ForEach(store.registeredRoots) { item in
+                                Button {
+                                    ScrollAnchors.shared.flush()
+                                    store.switchRoot(item.id)
+                                } label: {
+                                    if store.rootIdentity == item.id { Label(item.name, systemImage: "checkmark") }
+                                    else { Text(item.name) }
+                                }
+                            }
+                            Divider()
+                            Button { chooseRoot() } label: { Label("ルートを追加", systemImage: "folder.badge.plus") }
+                            Button { showRootManagement = true } label: { Label("登録ルートを管理", systemImage: "gearshape") }
+                        } label: {
+                            HStack {
+                                Image(systemName: "folder")
+                                Text(store.rootName ?? "ルートフォルダを選択").lineLimit(1)
+                                Image(systemName: "chevron.down").font(.caption)
+                            }
+                        }
+                        Spacer()
+                        Button { chooseRoot() } label: { Image(systemName: "plus.circle") }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .disabled(store.isBusy && !store.canCancelRead)
+                }
                 if store.isBusy {
                     VStack(spacing: 6) {
                         HStack {
@@ -186,6 +215,17 @@ struct BrowserScreen: View {
                 }
             }
             .navigationBarHidden(true)
+            .sheet(isPresented: $showRootManagement) {
+                RootManagementScreen(store: store)
+            }
+            .onChange(of: store.rootIdentity) { _ in
+                if isBrowse { query = "" }
+                results = []
+                selecting = false
+                selected.removeAll()
+                editing = nil
+                resetPosition()
+            }
             .sheet(isPresented: $showListSettings) {
                 NavigationStack {
                     ListSettingsScreen(settings: settings)
@@ -1034,3 +1074,50 @@ private struct BrowserCell: View {
     }
 }
 
+
+@MainActor
+private struct RootManagementScreen: View {
+    @ObservedObject var store: FolderStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var renameID: String?
+    @State private var name = ""
+    @State private var removeID: String?
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(store.registeredRoots) { item in
+                        HStack {
+                            Text(item.name)
+                            Spacer()
+                            if store.rootIdentity == item.id { Image(systemName: "checkmark").foregroundColor(.accentColor) }
+                            Button {
+                                name = item.name
+                                renameID = item.id
+                            } label: { Image(systemName: "pencil") }.buttonStyle(.borderless)
+                            Button(role: .destructive) {
+                                removeID = item.id
+                            } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                        }
+                    }.onMove { store.reorderRoots(from: $0, to: $1) }
+                } footer: {
+                    Text("登録解除しても実ファイル・閲覧履歴は削除されません。履歴とお気に入りは選択中のルート単位で表示します。")
+                }
+            }
+            .navigationTitle("登録ルート管理")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) { EditButton() }
+                ToolbarItem(placement: .confirmationAction) { Button("閉じる") { dismiss() } }
+            }
+            .alert("登録名を変更", isPresented: Binding(get: { renameID != nil }, set: { if !$0 { renameID = nil } })) {
+                TextField("登録名", text: $name)
+                Button("保存") { if let id = renameID { store.renameRoot(id, name: name) }; renameID = nil }
+                Button("キャンセル", role: .cancel) { renameID = nil }
+            }
+            .confirmationDialog("ルートの登録を解除しますか？", isPresented: Binding(get: { removeID != nil }, set: { if !$0 { removeID = nil } }), titleVisibility: .visible) {
+                Button("登録解除", role: .destructive) { if let id = removeID { store.unregisterRoot(id) }; removeID = nil }
+                Button("キャンセル", role: .cancel) { removeID = nil }
+            } message: { Text("実ファイルや閲覧履歴は削除しません。") }
+        }
+    }
+}

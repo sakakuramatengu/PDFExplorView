@@ -114,6 +114,12 @@ enum FileReader {
     }
 }
 
+struct RegisteredRoot: Codable, Identifiable {
+    let id: String
+    var name: String
+    var bookmark: Data
+}
+
 @MainActor
 final class FolderStore: ObservableObject {
     @Published private(set) var rootName: String?
@@ -153,8 +159,8 @@ final class FolderStore: ObservableObject {
     @Published private(set) var inventoryBusy = false
     @Published private(set) var inventoryError: String?
     @Published var actionMessage: String?
-    private let favoriteIO = DispatchQueue(label: "PDFExplorView.favorites", qos: .utility)
-    private let inventoryIO = DispatchQueue(label: "PDFExplorView.inventory", qos: .utility)
+    private let favoriteIO = DispatchQueue(label: "PDFExplorView.favorites", qos: .utility, attributes: .concurrent)
+    private let inventoryIO = DispatchQueue(label: "PDFExplorView.inventory", qos: .utility, attributes: .concurrent)
 
     var favorites: [FavoriteRecord] { readingHistory.favorites ?? [] }
     var currentFolderEntry: FolderEntry? { path.last.map { FolderEntry(url: $0, isFolder: true) } }
@@ -712,12 +718,81 @@ final class FolderStore: ObservableObject {
     }
 
     private var archive = ReadingArchive()
-    private var rootIdentity: String?
+    @Published private(set) var registeredRoots: [RegisteredRoot] = []
+    @Published private(set) var rootIdentity: String?
+    private let registeredRootsKey = "pdfexplorview.registeredRoots.v1"
+    private var requestedRootID: String?
+    private func saveRegisteredRoots() {
+        if let data = try? JSONEncoder().encode(registeredRoots) {
+            UserDefaults.standard.set(data, forKey: registeredRootsKey)
+        }
+    }
+
+    func renameRoot(_ id: String, name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let index = registeredRoots.firstIndex(where: { $0.id == id }) else { return }
+        registeredRoots[index].name = name
+        if rootIdentity == id { rootName = name }
+        saveRegisteredRoots()
+    }
+
+    func reorderRoots(from offsets: IndexSet, to destination: Int) {
+        let moving = offsets.sorted().map { registeredRoots[$0] }
+        let remaining = registeredRoots.enumerated().filter { !offsets.contains($0.offset) }.map { $0.element }
+        let target = max(0, min(remaining.count, destination - offsets.filter { $0 < destination }.count))
+        registeredRoots = Array(remaining.prefix(target)) + moving + Array(remaining.dropFirst(target))
+        saveRegisteredRoots()
+    }
+
+    func unregisterRoot(_ id: String) {
+        guard !isBusy, reader == nil else { return }
+        registeredRoots.removeAll { $0.id == id }
+        saveRegisteredRoots()
+        if requestedRootID == id { requestedRootID = nil }
+        if rootIdentity == id || UserDefaults.standard.string(forKey: identityKey) == id {
+            saveHistory()
+            root = nil
+            rootIdentity = nil
+            rootName = nil
+            path = []
+            entries = []
+            readingHistory = RootReadingHistory()
+            forwardPaths = []
+            inventory = nil
+            inventoryBusy = false
+            favoritesBusy = false
+            trackingBusy = false
+            missingFavorites = []
+            UserDefaults.standard.removeObject(forKey: bookmarkKey)
+            UserDefaults.standard.removeObject(forKey: identityKey)
+            status = "ルートフォルダを選択してください。"
+        }
+    }
+
+    func switchRoot(_ id: String) {
+        guard reader == nil, let item = registeredRoots.first(where: { $0.id == id }) else { return }
+        if canCancelRead { cancelRead() }
+        guard !isBusy else { return }
+        if rootIdentity == id, root != nil { requestedRootID = nil; return }
+        requestedRootID = id
+        restoreBookmark(item.bookmark, identity: id, reopenReader: false)
+    }
     private var canSaveArchive = true
     private let identityKey = "pdfexplorview.rootIdentity.v1"
     private let rootRegistryKey = "pdfexplorview.rootRegistry.v1"
 
     init() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: registeredRootsKey),
+           let saved = try? JSONDecoder().decode([RegisteredRoot].self, from: data) {
+            registeredRoots = saved
+        } else if let bookmark = defaults.data(forKey: bookmarkKey),
+                  let id = defaults.string(forKey: identityKey) {
+            let registry = defaults.dictionary(forKey: rootRegistryKey) as? [String: String] ?? [:]
+            let name = registry.first(where: { $0.value == id }).map { URL(fileURLWithPath: $0.key).lastPathComponent } ?? "保存済みフォルダ"
+            registeredRoots = [RegisteredRoot(id: id, name: name, bookmark: bookmark)]
+            saveRegisteredRoots()
+        }
         do {
             archive = try ReadingStorage.load()
         } catch {
@@ -821,18 +896,19 @@ final class FolderStore: ObservableObject {
     // cannot block a later selection. Limit outstanding requests to avoid
     // accumulating blocked system calls. Writes retain the original serial queue.
     private let readIO = DispatchQueue(label: "PDFExplorView.providerReads", qos: .userInitiated, attributes: .concurrent)
-    private var pendingReads = 0
+    private var pendingReads: [UUID: String] = [:]
     @Published private(set) var readRequest: UUID?
     var canCancelRead: Bool { readRequest != nil }
 
-    private func beginRead(_ message: String) -> UUID? {
+    private func beginRead(_ message: String, group: String? = nil) -> UUID? {
         guard !isBusy else { return nil }
-        guard pendingReads < 3 else {
+        let key = group ?? rootIdentity ?? "initial"
+        guard pendingReads.values.filter({ $0 == key }).count < 3, pendingReads.count < 12 else {
             errorMessage = "以前の読み込みが応答していません。ファイルアプリで接続を確認し、必要ならBookExViewを再起動してください。"
             return nil
         }
         let token = UUID()
-        pendingReads += 1
+        pendingReads[token] = key
         readRequest = token
         isBusy = true
         status = message
@@ -853,7 +929,7 @@ final class FolderStore: ObservableObject {
     }
 
     private func finishRead(_ token: UUID) -> Bool {
-        pendingReads = max(0, pendingReads - 1)
+        pendingReads.removeValue(forKey: token)
         guard readRequest == token else { return false }
         readRequest = nil
         isBusy = false
@@ -869,15 +945,25 @@ final class FolderStore: ObservableObject {
 
     func retryRead() {
         guard !isBusy else { return }
-        if root != nil { reload() }
+        if let id = requestedRootID { switchRoot(id) }
+        else if root != nil { reload() }
         else { didAttemptRestore = false; restoreIfNeeded() }
     }
 
     func restoreIfNeeded() {
         guard !didAttemptRestore else { return }
         didAttemptRestore = true
-        guard let bookmark = UserDefaults.standard.data(forKey: bookmarkKey) else { return }
-        guard let token = beginRead("保存済みフォルダを復元しています…") else { return }
+        let id = UserDefaults.standard.string(forKey: identityKey)
+        if let item = registeredRoots.first(where: { $0.id == id }) ?? registeredRoots.first {
+            requestedRootID = item.id
+            restoreBookmark(item.bookmark, identity: item.id, reopenReader: true)
+        } else if let bookmark = UserDefaults.standard.data(forKey: bookmarkKey) {
+            restoreBookmark(bookmark, identity: id, reopenReader: true)
+        }
+    }
+
+    private func restoreBookmark(_ bookmark: Data, identity: String?, reopenReader: Bool) {
+        guard let token = beginRead("保存済みフォルダを復元しています…", group: identity) else { return }
         readIO.async {
             let result = Result {
                 var stale = false
@@ -894,15 +980,16 @@ final class FolderStore: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard self.finishRead(token) else { return }
-                self.finishRoot(result, restored: true)
+                self.finishRoot(result, restored: true, identityOverride: identity, reopenReader: reopenReader)
             }
         }
     }
 
     func selectRoot(_ url: URL) {
         if canCancelRead { cancelRead() }
-        guard let token = beginRead("フォルダへのアクセス権を確認しています…") else { return }
+        guard let token = beginRead("フォルダへのアクセス権を確認しています…", group: url.standardizedFileURL.path) else { return }
         didAttemptRestore = true
+        requestedRootID = nil
         readIO.async {
             let result = Result {
                 let access = try FolderAccess(url)
@@ -919,7 +1006,7 @@ final class FolderStore: ObservableObject {
         }
     }
 
-    private func finishRoot(_ result: Result<(FolderAccess, [FolderEntry], Data), Error>, restored: Bool) {
+    private func finishRoot(_ result: Result<(FolderAccess, [FolderEntry], Data), Error>, restored: Bool, identityOverride: String? = nil, reopenReader: Bool = true) {
         isBusy = false
         switch result {
         case .success(let (access, listed, bookmark)):
@@ -942,15 +1029,23 @@ final class FolderStore: ObservableObject {
 
             let rootPath = access.url.standardizedFileURL.path
             var registry = UserDefaults.standard.dictionary(forKey: rootRegistryKey) as? [String: String] ?? [:]
-            let existing = restored ? UserDefaults.standard.string(forKey: identityKey) : registry[rootPath]
+            let existing = identityOverride ?? registry[rootPath]
             let identity = existing ?? UUID().uuidString
             registry[rootPath] = identity
             UserDefaults.standard.set(registry, forKey: rootRegistryKey)
             UserDefaults.standard.set(identity, forKey: identityKey)
             rootIdentity = identity
+            requestedRootID = nil
+            if let index = registeredRoots.firstIndex(where: { $0.id == identity }) {
+                registeredRoots[index].bookmark = bookmark
+                rootName = registeredRoots[index].name
+            } else {
+                registeredRoots.append(RegisteredRoot(id: identity, name: access.url.lastPathComponent, bookmark: bookmark))
+            }
+            saveRegisteredRoots()
             readingHistory = archive.roots[identity] ?? RootReadingHistory()
             refreshFavorites()
-            if restored && ReadingStorage.shouldRestore, let last = readingHistory.resumePath,
+            if restored && reopenReader && ReadingStorage.shouldRestore, let last = readingHistory.resumePath,
                RelativePDFPath.components(last) != nil {
                 openHistory(last, restoring: true)
             } else {
@@ -958,7 +1053,7 @@ final class FolderStore: ObservableObject {
                 // leave a stale reopen flag when automatic reopening is disabled.
                 readingHistory.closedReader()
                 saveHistory()
-                if restored, let saved = readingHistory.lastFolder, !saved.isEmpty,
+                if let saved = readingHistory.lastFolder, !saved.isEmpty,
                    let savedPath = pathForFolder(saved) {
                     load(savedPath, recoverAncestor: true)
                 } else {
