@@ -84,6 +84,9 @@ struct ContentView: View {
                 }
             }
         }
+        .sheet(item: $store.passwordRequest) { request in
+            BookPasswordScreen(request: request) { password, save in store.submitPassword(request, password: password, save: save) }
+        }
         .alert(store.errorMessage != nil ? "読み込み・保存エラー" : "変更完了", isPresented: Binding(
             get: { store.errorMessage != nil || store.actionMessage != nil },
             set: { if !$0 { store.errorMessage = nil; store.actionMessage = nil } }

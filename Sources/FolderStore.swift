@@ -55,7 +55,9 @@ struct ReaderItem: Identifiable {
     let name: String
     let relativePath: String
     let initialPage: Int
-    let document: PDFDocument
+    let document: PDFDocument?
+    let imageBook: ImageBook?
+    var pageCount: Int { document?.pageCount ?? imageBook?.count ?? 0 }
     // Scope remains retained by the reader, even if the store releases its root.
     let access: FolderAccess
 }
@@ -91,7 +93,7 @@ enum FileReader {
                 if values.isDirectory == true {
                     return FolderEntry(url: child, isFolder: true)
                 }
-                if child.pathExtension.lowercased() == "pdf", values.isRegularFile != false {
+                if BookFormat.isFile(child), values.isRegularFile != false {
                     return FolderEntry(url: child, isFolder: false, byteSize: values.fileSize)
                 }
                 return nil
@@ -136,6 +138,16 @@ final class FolderStore: ObservableObject {
     @Published private(set) var status = "ルートフォルダを選択してください。"
     @Published var errorMessage: String?
     @Published private(set) var reader: ReaderItem?
+    @Published var passwordRequest: BookPasswordRequest?
+    func submitPassword(_ request: BookPasswordRequest, password: String, save: Bool) {
+        passwordRequest = nil
+        open(relativePath: request.relative, url: request.url, newPath: request.path, restoring: false, nextVolume: request.next, password: password, savePassword: save)
+    }
+    func forgetPassword(_ relative: String) {
+        guard let rootIdentity else { return }
+        BookPasswords.remove(rootIdentity + "/" + relative)
+        actionMessage = "保存したパスワードを削除しました。"
+    }
     @Published private(set) var readingHistory = RootReadingHistory() {
         didSet {
             rowsRevision = UUID()
@@ -187,7 +199,7 @@ final class FolderStore: ObservableObject {
         return map
     }
     func favorite(forPDF relative: String) -> FavoriteRecord? {
-        favoriteIndex()[favoriteKey(relative, folder: false)]
+        favoriteIndex()[favoriteKey(relative, folder: false)] ?? favoriteIndex()[favoriteKey(relative, folder: true)]
     }
     func entry(for favorite: FavoriteRecord) -> FolderEntry? {
         let parts = favorite.relativePath.components(separatedBy: "/")
@@ -230,7 +242,7 @@ final class FolderStore: ObservableObject {
     func toggleReaderFavorite(_ item: ReaderItem) {
         guard reader?.id == item.id, let parts = RelativePDFPath.components(item.relativePath),
               let name = parts.last, let parent = pathForFolder(Array(parts.dropLast()))?.last else { return }
-        toggleFavorite(FolderEntry(url: parent.appendingPathComponent(name), isFolder: false))
+        toggleFavorite(FolderEntry(url: parent.appendingPathComponent(name), isFolder: item.imageBook?.isFolder == true))
     }
 
     private var trackingBusy = false
@@ -244,7 +256,7 @@ final class FolderStore: ObservableObject {
             var tracked = old
             let known = Set(old.map { $0.relativePath })
             for relative in history.records.keys where !known.contains(relative) {
-                if let item = try? LibraryFiles.register(relative, root: access.url, folder: false, hashContent: false) {
+                if let item = (try? LibraryFiles.register(relative, root: access.url, folder: false, hashContent: false)) ?? (try? LibraryFiles.register(relative, root: access.url, folder: true, hashContent: false)) {
                     tracked.append(item)
                 }
             }
@@ -263,7 +275,7 @@ final class FolderStore: ObservableObject {
                 for result in resolved {
                     if let found = result.found, found.relativePath != result.original.relativePath {
                         guard next.records[found.relativePath] == nil else { items.append(result.original); continue }
-                        next.relocate(from: result.original.relativePath, to: found.relativePath, folder: false)
+                        next.relocate(from: result.original.relativePath, to: found.relativePath, folder: result.original.isFolder)
                         if let index = next.favorites?.firstIndex(where: { !$0.isFolder && $0.relativePath == result.original.relativePath }) {
                             next.favorites?[index].relativePath = found.relativePath
                         }
@@ -935,7 +947,7 @@ final class FolderStore: ObservableObject {
     }
 
     func record(for entry: FolderEntry) -> ReadingRecord? {
-        guard !entry.isFolder, let key = key(for: entry.url) else { return nil }
+        guard let key = key(for: entry.url) else { return nil }
         return readingHistory.records[key]
     }
 
@@ -989,7 +1001,7 @@ final class FolderStore: ObservableObject {
         guard let item = reader, item.id == readerID else { return }
         let previous = readingHistory.records[item.relativePath]?.pageIndex
         guard previous != pageIndex else { return }
-        readingHistory.pageChanged(item.relativePath, pageIndex: pageIndex, pageCount: item.document.pageCount)
+        readingHistory.pageChanged(item.relativePath, pageIndex: pageIndex, pageCount: item.pageCount)
         saveHistory()
     }
 
@@ -1269,7 +1281,7 @@ final class FolderStore: ObservableObject {
     }
 
     func nextVolume(after item: ReaderItem) -> FolderEntry? {
-        let books = entries.filter { !$0.isFolder }.sorted {
+        let books = entries.filter { !$0.isFolder || readingHistory.records[key(for: $0.url) ?? ""] != nil }.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.url.absoluteString < $1.url.absoluteString : order == .orderedAscending
         }
@@ -1285,8 +1297,13 @@ final class FolderStore: ObservableObject {
         open(relativePath: relative, url: next.url, newPath: nil, restoring: false, nextVolume: true)
     }
 
+    func openFolderOrBook(_ entry: FolderEntry) {
+        guard entry.isFolder, let relative = key(for: entry.url) else { return }
+        open(relativePath: relative, url: entry.url, newPath: nil, restoring: false, folderFallback: entry)
+    }
+
     func openPDF(_ entry: FolderEntry) {
-        guard !entry.isFolder, let relativePath = key(for: entry.url) else { return }
+        guard let relativePath = key(for: entry.url) else { return }
         if path.last?.standardizedFileURL == entry.url.deletingLastPathComponent().standardizedFileURL {
             open(relativePath: relativePath, url: entry.url, newPath: nil, restoring: false)
         } else { openHistory(relativePath) }
@@ -1305,12 +1322,14 @@ final class FolderStore: ObservableObject {
         open(relativePath: relativePath, url: url, newPath: folderPath, restoring: restoring)
     }
 
-    private func open(relativePath: String, url: URL, newPath: [URL]?, restoring: Bool, nextVolume: Bool = false) {
+    private func open(relativePath: String, url: URL, newPath: [URL]?, restoring: Bool, nextVolume: Bool = false, password: String? = nil, savePassword: Bool = false, folderFallback: FolderEntry? = nil) {
         guard reader == nil, let access = root,
-              let token = beginRead("PDFを読み込んでいます…") else { return }
+              let token = beginRead("書籍を読み込んでいます…") else { return }
+        let passwordKey = (rootIdentity ?? "") + "/" + relativePath
+        let supplied = password ?? BookPasswords.get(passwordKey)
         readIO.async {
             let result = Result {
-                try withExtendedLifetime(access) { () throws -> (PDFDocument, [FolderEntry]?, FavoriteRecord?) in
+                try withExtendedLifetime(access) { () throws -> (PDFDocument?, ImageBook?, [FolderEntry]?, FavoriteRecord?) in
                     // Reject symlinks in any component of saved paths.
                     if let newPath {
                         for folder in newPath.dropFirst() {
@@ -1328,15 +1347,20 @@ final class FolderStore: ObservableObject {
                     } else {
                         listed = nil
                     }
-                    let document = try FileReader.pdf(at: url)
-                    return (document, listed, try? LibraryFiles.register(relativePath, root: access.url, folder: false, hashContent: false))
+                    let isDirectory = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                    if !isDirectory && url.pathExtension.lowercased() == "pdf" {
+                        return (try FileReader.pdf(at: url), nil, listed, try? LibraryFiles.register(relativePath, root: access.url, folder: false, hashContent: false))
+                    }
+                    let book = try ImageBook.open(url, password: supplied)
+                    return (nil, book, listed, try? LibraryFiles.register(relativePath, root: access.url, folder: isDirectory, hashContent: false))
                 }
             }
             DispatchQueue.main.async {
                 guard self.finishRead(token) else { return }
                 switch result {
-                case .success(let (document, listed, tracked)):
-                    self.status = "PDFを読み込みました。"
+                case .success(let (document, book, listed, tracked)):
+                    if savePassword, let password { BookPasswords.set(password, key: passwordKey) }
+                    self.status = "書籍を読み込みました。"
                     if let tracked, !(self.readingHistory.trackedFiles ?? []).contains(where: { $0.relativePath == relativePath }) {
                         self.readingHistory.trackedFiles = (self.readingHistory.trackedFiles ?? []) + [tracked]
                     }
@@ -1345,11 +1369,20 @@ final class FolderStore: ObservableObject {
                         self.entries = listed
                         self.readingHistory.lastFolder = self.relativeComponents(for: self.path.last ?? url)
                     }
-                    let page = self.readingHistory.opened(relativePath, pageCount: document.pageCount, nextVolume: nextVolume)
+                    let page = self.readingHistory.opened(relativePath, pageCount: document?.pageCount ?? book?.count ?? 0, nextVolume: nextVolume)
                     self.saveHistory()
                     self.reader = ReaderItem(name: url.lastPathComponent, relativePath: relativePath,
-                                             initialPage: page, document: document, access: access)
+                                             initialPage: page, document: document, imageBook: book, access: access)
                 case .failure(let error):
+                    if let issue = error as? BookError {
+                        if issue == .noImages, let folderFallback { self.enter(folderFallback); return }
+                        if issue == .password {
+                            if supplied != nil { BookPasswords.remove(passwordKey) }
+                            self.passwordRequest = BookPasswordRequest(relative: relativePath, url: url, path: newPath, next: nextVolume, retry: supplied != nil)
+                            if restoring { self.readingHistory.closedReader(); self.saveHistory() }
+                            return
+                        }
+                    }
                     if restoring {
                         // We are back at the list. Retain the reading record,
                         // but avoid reopening a missing document repeatedly.

@@ -43,7 +43,7 @@ struct RootReadingHistory: Codable {
         guard old != new else { return }
         let prefix = old + "/"
         func destination(_ path: String) -> String? {
-            if folder { return path.hasPrefix(prefix) ? new + "/" + String(path.dropFirst(prefix.count)) : nil }
+            if folder { return path == old ? new : (path.hasPrefix(prefix) ? new + "/" + String(path.dropFirst(prefix.count)) : nil) }
             return path == old ? new : nil
         }
         for path in Array(records.keys) {
@@ -154,8 +154,7 @@ enum ReadingStorage {
 enum RelativePDFPath {
     static func components(_ path: String) -> [String]? {
         let parts = path.components(separatedBy: "/")
-        guard let last = parts.last, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\0") }),
-              (last as NSString).pathExtension.lowercased() == "pdf" else { return nil }
+        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\0") }) else { return nil }
         return parts
     }
 }

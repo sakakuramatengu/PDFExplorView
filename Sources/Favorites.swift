@@ -69,7 +69,7 @@ enum LibraryFiles {
             if index < parts.count - 1 || folder {
                 guard info.isDirectory == true else { throw FolderError.invalidPath }
             } else {
-                guard info.isRegularFile == true, current.pathExtension.lowercased() == "pdf" else { throw FolderError.invalidPath }
+                guard info.isRegularFile == true, BookFormat.isFile(current) else { throw FolderError.invalidPath }
             }
         }
         return current
@@ -96,7 +96,7 @@ enum LibraryFiles {
                                 if values.isDirectory == true {
                                     entries.append(FolderEntry(url: mapped, isFolder: true))
                                     if values.isPackage != true { directories.append(mapped) }
-                                } else if values.isRegularFile == true, url.pathExtension.lowercased() == "pdf" {
+                                } else if values.isRegularFile == true, BookFormat.isFile(url) {
                                     entries.append(FolderEntry(url: mapped, isFolder: false, byteSize: values.fileSize))
                                 }
                             } catch { incomplete = true }

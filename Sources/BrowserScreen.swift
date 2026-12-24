@@ -753,8 +753,7 @@ struct BrowserScreen: View {
         guard !isFavorites || !store.favoritesBusy else { return }
         if row.entry.isFolder {
             query = ""
-            if isFavorites { openFolder(row.entry, false) }
-            else { store.enter(row.entry) }
+            store.openFolderOrBook(row.entry)
         } else if let record = row.record, isHistory {
             store.openHistory(record.relativePath)
         } else { store.openPDF(row.entry) }
@@ -789,7 +788,8 @@ struct BrowserScreen: View {
 
     @ViewBuilder
     private func folderActions(_ row: BrowserRow) -> some View {
-        Button("フォルダを開く") { activateRow(row, missing: false) }
+        Button("フォルダを開く") { if isFavorites { openFolder(row.entry, false) } else { query = ""; store.enter(row.entry) } }
+        Button("画像フォルダを読む") { store.openPDF(row.entry) }
         Button("閲覧状況集計") { statsEntry = row.entry }
         Button("既読にする（配下すべて）") { batch = BatchMark(entry: row.entry, state: .read) }
         Button("未読にする（配下すべて）") { batch = BatchMark(entry: row.entry, state: .unread) }
@@ -797,6 +797,9 @@ struct BrowserScreen: View {
 
     @ViewBuilder
     private func fileActions(_ row: BrowserRow) -> some View {
+        if BookFormat.isArchive(row.entry.url) {
+            Button("保存パスワードを削除") { if let relative = store.relativePath(for: row.entry) { store.forgetPassword(relative) } }
+        }
         Button("既読にする") { store.mark(row.entry, as: .read) }
         Button("未読にする") { store.mark(row.entry, as: .unread) }
         if let record = row.record, isHistory {

@@ -80,6 +80,10 @@ enum BrowserAssets {
     }
 
     private static func renderThumbnail(_ file: URL, ticket: ScanTicket) -> UIImage? {
+        if file.pathExtension.lowercased() != "pdf" {
+            guard !ticket.cancelled else { return nil }
+            return try? ImageBook.open(file, password: nil, verify: false).image(at: 0, maxPixel: 240)
+        }
         return try? FileReader.coordinated(file) { actualURL -> UIImage? in
             guard !ticket.cancelled,
                   let document = CGPDFDocument(actualURL as CFURL),
@@ -121,7 +125,7 @@ enum BrowserAssets {
                 if info.isSymbolicLink == true || info.isPackage == true { continue }
                 let mapped = folder.appendingPathComponent(url.lastPathComponent, isDirectory: info.isDirectory == true)
                 if info.isDirectory == true { entries.append(FolderEntry(url: mapped, isFolder: true)) }
-                else if url.pathExtension.lowercased() == "pdf" && info.isRegularFile != false {
+                else if BookFormat.isFile(url) && info.isRegularFile != false {
                     entries.append(FolderEntry(url: mapped, isFolder: false, byteSize: includeSize ? info.fileSize : nil))
                 }
             }

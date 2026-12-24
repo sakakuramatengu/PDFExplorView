@@ -53,7 +53,9 @@ struct PDFReaderView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            PDFCanvas(document: item.document, initialPage: currentPage,
+            Group {
+            if let document = item.document {
+            PDFCanvas(document: document, initialPage: currentPage,
                       mode: mode, rtl: rtl, paperBlack: values.paperBlack, gap: values.gap, jump: jump,
                       onEndSwipe: { advance(1) }, onPage: { index in
                 currentPage = index
@@ -68,10 +70,18 @@ struct PDFReaderView: View {
                 withAnimation(.easeInOut(duration: 0.15)) { controlsVisible.toggle() }
                 }
             })
+            } else if let book = item.imageBook {
+                ImageBookCanvas(book: book, page: currentPage, mode: mode, rtl: rtl, paperBlack: values.paperBlack, jump: jump, onPage: { index in
+                    currentPage = index
+                    if !sliding { sliderPage = Double(index + 1) }
+                    onPage(index)
+                }, onAdvance: advance, onToggle: { withAnimation { controlsVisible.toggle() } })
+            }
+            }
             .id(mode.rawValue + String(rtl))
             .ignoresSafeArea(edges: .bottom)
 
-            if !controlsVisible && mode == .vertical && currentPage == item.document.pageCount - 1 {
+            if !controlsVisible && mode == .vertical && currentPage == item.pageCount - 1 {
                 VStack {
                     Spacer()
                     Button("次の巻へ") { advance(1) }
@@ -101,7 +111,7 @@ struct PDFReaderView: View {
                             pageText = String(currentPage + 1)
                             showJump = true
                         } label: {
-                            Text("\(currentPage + 1) / \(item.document.pageCount) ページ")
+                            Text("\(currentPage + 1) / \(item.pageCount) ページ")
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
@@ -110,17 +120,17 @@ struct PDFReaderView: View {
                     Spacer()
                     VStack(spacing: 8) {
                         HStack(spacing: 10) {
-                            Text(reverseSlider ? String(item.document.pageCount) : "1").font(.caption2).foregroundStyle(.secondary)
+                            Text(reverseSlider ? String(item.pageCount) : "1").font(.caption2).foregroundStyle(.secondary)
                             Slider(value: Binding(get: { sliderPage }, set: { value in
                                 sliderPage = value
                                 if !sliding { requestPage(Int(value.rounded()) - 1) }
-                            }), in: 1...Double(max(2, item.document.pageCount)), step: 1, onEditingChanged: { editing in
+                            }), in: 1...Double(max(2, item.pageCount)), step: 1, onEditingChanged: { editing in
                                 sliding = editing
                                 if !editing { requestPage(Int(sliderPage.rounded()) - 1) }
                             })
                             .environment(\.layoutDirection, reverseSlider ? .rightToLeft : .leftToRight)
-                            .disabled(item.document.pageCount < 2)
-                            Text(reverseSlider ? "1" : String(item.document.pageCount)).font(.caption2).foregroundStyle(.secondary)
+                            .disabled(item.pageCount < 2)
+                            Text(reverseSlider ? "1" : String(item.pageCount)).font(.caption2).foregroundStyle(.secondary)
                         }
                         HStack {
                             Button { requestPage(currentPage - 1) } label: { Label("前", systemImage: "chevron.left") }
@@ -142,7 +152,7 @@ struct PDFReaderView: View {
                             Button { pageText = String(currentPage + 1); showJump = true } label: { Image(systemName: "magnifyingglass") }
                                 .accessibilityLabel("ページ移動")
                             Spacer()
-                            Button { advance(1) } label: { Label(currentPage >= item.document.pageCount - 1 ? "次の巻へ" : "次", systemImage: "chevron.right") }
+                            Button { advance(1) } label: { Label(currentPage >= item.pageCount - 1 ? "次の巻へ" : "次", systemImage: "chevron.right") }
                         }.font(.subheadline)
                     }.padding(.horizontal, 14).padding(.vertical, 9).background(.regularMaterial)
                 }.transition(.opacity)
@@ -156,7 +166,7 @@ struct PDFReaderView: View {
                 if let number = Int(pageText), number >= 1 { requestPage(number - 1) }
             }
             Button("キャンセル", role: .cancel) {}
-        } message: { Text("1〜\(item.document.pageCount)ページ") }
+        } message: { Text("1〜\(item.pageCount)ページ") }
         .alert(nextName == nil ? "次の巻はありません" : "次の巻を読みますか？", isPresented: $showNext) {
             if nextName != nil { Button("次の巻を開く", action: onNext) }
             Button("一覧に戻る", action: onClose)
@@ -172,7 +182,7 @@ struct PDFReaderView: View {
     }
 
     private func advance(_ delta: Int) {
-        if delta > 0 && currentPage >= item.document.pageCount - 1 {
+        if delta > 0 && currentPage >= item.pageCount - 1 {
             showNext = true
         } else {
             requestPage(currentPage + delta)
@@ -180,7 +190,7 @@ struct PDFReaderView: View {
     }
 
     private func requestPage(_ index: Int) {
-        let clamped = min(max(index, 0), max(0, item.document.pageCount - 1))
+        let clamped = min(max(index, 0), max(0, item.pageCount - 1))
         jump = PageJump(index: clamped)
         sliderPage = Double(clamped + 1)
     }
