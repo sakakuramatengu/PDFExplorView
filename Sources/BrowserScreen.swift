@@ -144,7 +144,18 @@ struct BrowserScreen: View {
             VStack(spacing: 0) {
                 header
                 if store.isBusy {
-                    ProgressView().padding(8)
+                    VStack(spacing: 6) {
+                        HStack {
+                            ProgressView()
+                            if store.canCancelRead { Text(store.status).font(.caption) }
+                        }
+                        if store.canCancelRead {
+                            HStack {
+                                Button("キャンセル") { store.cancelRead() }
+                                Button("別のフォルダを選択") { store.cancelRead(); chooseRoot() }
+                            }.buttonStyle(.bordered).font(.caption)
+                        }
+                    }.padding(8)
                 }
                 if isHistory {
                     Picker("閲覧状態", selection: $filter) {
@@ -164,6 +175,7 @@ struct BrowserScreen: View {
                 if store.rootName == nil && !store.isBusy {
                     Spacer()
                     Button(action: chooseRoot) { Label("ルートフォルダを選択", systemImage: "folder.badge.plus") }.buttonStyle(.borderedProminent)
+                    Button("保存済みフォルダを再試行") { store.retryRead() }.buttonStyle(.bordered)
                     Spacer()
                 } else if isActive {
                     itemList

@@ -226,7 +226,7 @@ final class FolderStore: ObservableObject {
     func refreshTracking() {
         guard !trackingBusy, !isBusy, reader == nil, let access = root, let identity = rootIdentity else { return }
         trackingBusy = true
-        isBusy = true
+        let revision = rowsRevision
         let history = readingHistory
         let old = history.trackedFiles ?? []
         favoriteIO.async {
@@ -245,7 +245,8 @@ final class FolderStore: ObservableObject {
             DispatchQueue.main.async {
                 guard self.rootIdentity == identity, self.root === access else { return }
                 self.trackingBusy = false
-                self.isBusy = false
+                // Never merge a stale scan over a user edit or active file operation.
+                guard self.rowsRevision == revision, !self.isBusy, self.reader == nil else { return }
                 var next = self.readingHistory
                 var items: [FavoriteRecord] = []
                 for result in resolved {
@@ -816,49 +817,105 @@ final class FolderStore: ObservableObject {
     private var didAttemptRestore = false
     private let io = DispatchQueue(label: "PDFExplorView.fileReader", qos: .userInitiated)
 
+    // Read-only requests use independent workers so an unresponsive provider
+    // cannot block a later selection. Limit outstanding requests to avoid
+    // accumulating blocked system calls. Writes retain the original serial queue.
+    private let readIO = DispatchQueue(label: "PDFExplorView.providerReads", qos: .userInitiated, attributes: .concurrent)
+    private var pendingReads = 0
+    @Published private(set) var readRequest: UUID?
+    var canCancelRead: Bool { readRequest != nil }
+
+    private func beginRead(_ message: String) -> UUID? {
+        guard !isBusy else { return nil }
+        guard pendingReads < 3 else {
+            errorMessage = "以前の読み込みが応答していません。ファイルアプリで接続を確認し、必要ならBookExViewを再起動してください。"
+            return nil
+        }
+        let token = UUID()
+        pendingReads += 1
+        readRequest = token
+        isBusy = true
+        status = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, self.readRequest == token else { return }
+            let stage = self.status
+            self.cancelRead()
+            self.errorMessage = "読み込みが15秒以内に完了しませんでした。\n" + stage + "\n接続を確認して再試行するか、別のフォルダを選択してください。"
+        }
+        return token
+    }
+
+    func cancelRead() {
+        guard readRequest != nil else { return }
+        readRequest = nil
+        isBusy = false
+        status = "読み込みを中止しました。"
+    }
+
+    private func finishRead(_ token: UUID) -> Bool {
+        pendingReads = max(0, pendingReads - 1)
+        guard readRequest == token else { return false }
+        readRequest = nil
+        isBusy = false
+        return true
+    }
+
+    private nonisolated func readStage(_ token: UUID, _ message: String) {
+        DispatchQueue.main.async {
+            guard self.readRequest == token else { return }
+            self.status = message
+        }
+    }
+
+    func retryRead() {
+        guard !isBusy else { return }
+        if root != nil { reload() }
+        else { didAttemptRestore = false; restoreIfNeeded() }
+    }
+
     func restoreIfNeeded() {
         guard !didAttemptRestore else { return }
         didAttemptRestore = true
         guard let bookmark = UserDefaults.standard.data(forKey: bookmarkKey) else { return }
-        guard !isBusy else { return }
-        isBusy = true
-        status = "保存済みフォルダを復元しています…"
-        io.async {
+        guard let token = beginRead("保存済みフォルダを復元しています…") else { return }
+        readIO.async {
             let result = Result {
                 var stale = false
                 let url = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI],
                                   relativeTo: nil, bookmarkDataIsStale: &stale)
+                self.readStage(token, "フォルダへのアクセス権を確認しています…")
                 let access = try FolderAccess(url)
+                self.readStage(token, "フォルダ一覧を取得しています…")
                 let entries = try FileReader.entries(at: access.url)
+                self.readStage(token, "フォルダの保存情報を確認しています…")
                 // A stale bookmark can still resolve. Update it while access is active.
                 let refreshed = stale ? try access.bookmark() : bookmark
                 return (access, entries, refreshed)
             }
             DispatchQueue.main.async {
+                guard self.finishRead(token) else { return }
                 self.finishRoot(result, restored: true)
             }
         }
     }
 
     func selectRoot(_ url: URL) {
-        guard !isBusy else { return }
+        if canCancelRead { cancelRead() }
+        guard let token = beginRead("フォルダへのアクセス権を確認しています…") else { return }
         didAttemptRestore = true
-        do {
-            // Acquire the URL directly after the system picker grants access.
-            let access = try FolderAccess(url)
-            isBusy = true
-            io.async {
-                let result = Result {
-                    let entries = try FileReader.entries(at: access.url)
-                    let bookmark = try access.bookmark()
-                    return (access, entries, bookmark)
-                }
-                DispatchQueue.main.async {
-                    self.finishRoot(result, restored: false)
-                }
+        readIO.async {
+            let result = Result {
+                let access = try FolderAccess(url)
+                self.readStage(token, "フォルダ一覧を取得しています…")
+                let entries = try FileReader.entries(at: access.url)
+                self.readStage(token, "フォルダの保存情報を作成しています…")
+                let bookmark = try access.bookmark()
+                return (access, entries, bookmark)
             }
-        } catch {
-            errorMessage = error.localizedDescription
+            DispatchQueue.main.async {
+                guard self.finishRead(token) else { return }
+                self.finishRoot(result, restored: false)
+            }
         }
     }
 
@@ -867,6 +924,7 @@ final class FolderStore: ObservableObject {
         switch result {
         case .success(let (access, listed, bookmark)):
             root = access
+            trackingBusy = false
             favoritesBusy = false
             lastFavoriteRefresh = .distantPast
             missingFavorites = []
@@ -953,9 +1011,9 @@ final class FolderStore: ObservableObject {
     }
 
     private func load(_ newPath: [URL], recoverAncestor: Bool = false, refreshTrackingOnLoad: Bool = true) {
-        guard !isBusy, let access = root, !newPath.isEmpty else { return }
-        isBusy = true
-        io.async {
+        guard let access = root, !newPath.isEmpty,
+              let token = beginRead("フォルダ一覧を取得しています…") else { return }
+        readIO.async {
             let result = Result { () throws -> ([URL], [FolderEntry]) in
                 try withExtendedLifetime(access) {
                     var validPath = [access.url]
@@ -983,9 +1041,10 @@ final class FolderStore: ObservableObject {
                 }
             }
             DispatchQueue.main.async {
-                self.isBusy = false
+                guard self.finishRead(token) else { return }
                 switch result {
                 case .success(let (valid, listed)):
+                    self.status = "フォルダ一覧を取得しました。"
                     self.path = valid
                     self.entries = listed
                     self.persistFolder()
@@ -1038,9 +1097,9 @@ final class FolderStore: ObservableObject {
     }
 
     private func open(relativePath: String, url: URL, newPath: [URL]?, restoring: Bool, nextVolume: Bool = false) {
-        guard !isBusy, reader == nil, let access = root else { return }
-        isBusy = true
-        io.async {
+        guard reader == nil, let access = root,
+              let token = beginRead("PDFを読み込んでいます…") else { return }
+        readIO.async {
             let result = Result {
                 try withExtendedLifetime(access) { () throws -> (PDFDocument, [FolderEntry]?, FavoriteRecord?) in
                     // Reject symlinks in any component of saved paths.
@@ -1065,9 +1124,10 @@ final class FolderStore: ObservableObject {
                 }
             }
             DispatchQueue.main.async {
-                self.isBusy = false
+                guard self.finishRead(token) else { return }
                 switch result {
                 case .success(let (document, listed, tracked)):
+                    self.status = "PDFを読み込みました。"
                     if let tracked, !(self.readingHistory.trackedFiles ?? []).contains(where: { $0.relativePath == relativePath }) {
                         self.readingHistory.trackedFiles = (self.readingHistory.trackedFiles ?? []) + [tracked]
                     }
