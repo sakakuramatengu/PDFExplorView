@@ -351,6 +351,115 @@ final class FolderStore: ObservableObject {
         }
     }
 
+    // Resolve destination independently of the currently displayed source.
+    func downloadDestination(_ id: String) async throws -> FolderAccess {
+        guard let item = registeredRoots.first(where: { $0.id == id }), id != rootIdentity else { throw FolderError.invalidPath }
+        return try await withCheckedThrowingContinuation { continuation in
+            readIO.async {
+                continuation.resume(with: Result {
+                    var stale = false
+                    let url = try URL(resolvingBookmarkData: item.bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+                    return try FolderAccess(url)
+                })
+            }
+        }
+    }
+
+    func downloadFolders(_ access: FolderAccess, relative: String) async throws -> [FolderEntry] {
+        try await withCheckedThrowingContinuation { continuation in
+            readIO.async {
+                continuation.resume(with: Result {
+                    let url = try LibraryFiles.checkedURL(relative, root: access.url, folder: true)
+                    return try FileReader.entries(at: url).filter { $0.isFolder }
+                })
+            }
+        }
+    }
+
+    func download(_ items: [FolderEntry], destination: FolderAccess, destinationID: String,
+                  relative: String, control: DownloadControl) async throws -> Int {
+        guard !isBusy, reader == nil, let source = root, let sourceID = rootIdentity,
+              sourceID != destinationID, !items.isEmpty else { throw FolderError.invalidPath }
+        let candidates = items.compactMap { item in relativePath(for: item).map { ($0, item.isFolder, item.name) } }
+        guard candidates.count == items.count, candidates.allSatisfy({ !$0.0.isEmpty }) else { throw FolderError.invalidPath }
+        let selected = candidates.filter { candidate in
+            !candidates.contains { $0.1 && $0.0 != candidate.0 && candidate.0.hasPrefix($0.0 + "/") }
+        }
+        let snapshot = readingHistory
+        isBusy = true
+        defer { isBusy = false }
+        let outcome: ([(String, String, Bool)], String?) = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                var completed: [(String, String, Bool)] = []
+                do {
+                    let parent = try LibraryFiles.checkedURL(relative, root: destination.url, folder: true)
+                    let fm = FileManager.default
+                    var names = Set<String>()
+                    for (old, folder, name) in selected {
+                        try control.check()
+                        let from = try LibraryFiles.checkedURL(old, root: source.url, folder: folder)
+                        let to = parent.appendingPathComponent(name, isDirectory: folder)
+                        let fromPath = from.standardizedFileURL.resolvingSymlinksInPath().path
+                        let toPath = to.standardizedFileURL.resolvingSymlinksInPath().path
+                        guard fromPath != toPath, !toPath.hasPrefix(fromPath + "/"),
+                              names.insert(name.lowercased()).inserted, !fm.fileExists(atPath: to.path) else {
+                            throw NSError(domain: "BookExView", code: 41, userInfo: [NSLocalizedDescriptionKey: "同名項目またはコピー先が不正です: " + name])
+                        }
+                    }
+                    for (old, folder, name) in selected {
+                        try control.check()
+                        let from = try LibraryFiles.checkedURL(old, root: source.url, folder: folder)
+                        let to = parent.appendingPathComponent(name, isDirectory: folder)
+                        let temp = parent.appendingPathComponent(".bookex-download-" + UUID().uuidString, isDirectory: folder)
+                        defer { try? fm.removeItem(at: temp) }
+                        var coordinationError: NSError?
+                        var copyError: Error?
+                        var committed = false
+                        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: from, options: [], writingItemAt: to, options: [], error: &coordinationError) { actual, target in
+                            do {
+                                try DownloadFiles.copy(actual, to: temp, control: control)
+                                try control.check()
+                                // moveItem fails rather than overwriting an existing item.
+                                try fm.moveItem(at: temp, to: target)
+                                committed = true
+                            } catch { copyError = error }
+                        }
+                        if committed {
+                            let new = relative.isEmpty ? name : relative + "/" + name
+                            completed.append((old, new, folder))
+                            control.finished()
+                        }
+                        if let copyError { throw copyError }
+                        if let coordinationError { throw coordinationError }
+                        if !committed { throw FolderError.noResult }
+                    }
+                    continuation.resume(returning: (completed, nil))
+                } catch { continuation.resume(returning: (completed, error.localizedDescription)) }
+            }
+        }
+        // Copy reading records as an initial snapshot, never overwrite existing destination metadata.
+        var targetHistory = archive.roots[destinationID] ?? RootReadingHistory()
+        for (old, new, folder) in outcome.0 {
+            for (key, record) in snapshot.records {
+                guard key == old || (folder && key.hasPrefix(old + "/")) else { continue }
+                let target = new + String(key.dropFirst(old.count))
+                if targetHistory.records[target] == nil {
+                    var copy = record
+                    copy.relativePath = target
+                    targetHistory.records[target] = copy
+                }
+            }
+        }
+        if !outcome.0.isEmpty {
+            archive.roots[destinationID] = targetHistory
+            saveHistory()
+        }
+        if let error = outcome.1 {
+            throw NSError(domain: "BookExView", code: 42, userInfo: [NSLocalizedDescriptionKey: "\(outcome.0.count)件保存済み。\n" + error])
+        }
+        return outcome.0.count
+    }
+
     func managementFolders(_ relative: String) async throws -> [FolderEntry] {
         guard let access = root else { throw FolderError.invalidPath }
         return try await withCheckedThrowingContinuation { continuation in

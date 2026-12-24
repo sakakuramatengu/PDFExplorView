@@ -53,6 +53,7 @@ struct BrowserScreen: View {
     @State private var selecting = false
     @State private var selected: Set<URL> = []
     @State private var management: ManagementRequest?
+    @State private var downloadRequest: DownloadRequest?
     @State private var statsEntry: FolderEntry?
     @State private var editing: FolderEntry?
     @State private var renameText = ""
@@ -235,6 +236,9 @@ struct BrowserScreen: View {
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { showListSettings = false } } }
                 }
             }
+            .sheet(item: $downloadRequest) { request in
+                DownloadScreen(store: store, items: request.items)
+            }
             .sheet(item: $management) { request in
                 FileManagementScreen(store: store, request: request) { selecting = false; selected.removeAll(); managementRevision = UUID() }
             }
@@ -414,6 +418,11 @@ struct BrowserScreen: View {
                         let chosen = items.filter { selected.contains($0.id) }.map { $0.entry }
                         beginMove(chosen)
                     }.disabled(selected.isEmpty || store.isBusy)
+                    Button {
+                        downloadRequest = DownloadRequest(items: items.filter { selected.contains($0.id) }.map { $0.entry })
+                    } label: { Image(systemName: "arrow.down.to.line") }
+                    .disabled(selected.isEmpty || store.isBusy)
+                    .accessibilityLabel("ダウンロード")
                     Button(role: .destructive) {
                         deleteRequest = DeleteRequest(items: items.filter { selected.contains($0.id) }.map { $0.entry })
                     } label: { Image(systemName: "trash") }
@@ -729,6 +738,8 @@ struct BrowserScreen: View {
         if !missing && (!isFavorites || !store.favoritesBusy) {
             if isBrowse && !selecting {
                 Button { beginMove([row.entry]) } label: { Label("移動", systemImage: "folder") }
+                Button { downloadRequest = DownloadRequest(items: [row.entry]) } label: { Label("ダウンロード・コピー", systemImage: "arrow.down.to.line") }
+                    .disabled(store.isBusy)
                 Button { beginRename(row.entry) } label: { Label("名称変更", systemImage: "pencil") }
                 Button {
                     UIPasteboard.general.string = row.entry.isFolder ? row.entry.name : (row.entry.name as NSString).deletingPathExtension
