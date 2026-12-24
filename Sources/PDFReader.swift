@@ -49,6 +49,8 @@ struct PDFReaderView: View {
         _rtl = State(initialValue: values.rightBinding)
     }
 
+    private var reverseSlider: Bool { mode != .vertical && rtl }
+
     var body: some View {
         ZStack(alignment: .top) {
             PDFCanvas(document: item.document, initialPage: currentPage,
@@ -108,15 +110,17 @@ struct PDFReaderView: View {
                     Spacer()
                     VStack(spacing: 8) {
                         HStack(spacing: 10) {
-                            Text("1").font(.caption2).foregroundStyle(.secondary)
+                            Text(reverseSlider ? String(item.document.pageCount) : "1").font(.caption2).foregroundStyle(.secondary)
                             Slider(value: Binding(get: { sliderPage }, set: { value in
                                 sliderPage = value
                                 if !sliding { requestPage(Int(value.rounded()) - 1) }
                             }), in: 1...Double(max(2, item.document.pageCount)), step: 1, onEditingChanged: { editing in
                                 sliding = editing
                                 if !editing { requestPage(Int(sliderPage.rounded()) - 1) }
-                            }).disabled(item.document.pageCount < 2)
-                            Text(String(item.document.pageCount)).font(.caption2).foregroundStyle(.secondary)
+                            })
+                            .environment(\.layoutDirection, reverseSlider ? .rightToLeft : .leftToRight)
+                            .disabled(item.document.pageCount < 2)
+                            Text(reverseSlider ? "1" : String(item.document.pageCount)).font(.caption2).foregroundStyle(.secondary)
                         }
                         HStack {
                             Button { requestPage(currentPage - 1) } label: { Label("前", systemImage: "chevron.left") }
