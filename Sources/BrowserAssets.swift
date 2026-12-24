@@ -144,7 +144,7 @@ enum BrowserAssets {
         func frame(_ url: URL) throws -> CountFrame {
             let entries = try autoreleasepool { try children(url, ticket: ticket, includeSize: false) }
             return CountFrame(url: url, folders: entries.filter { $0.isFolder }.map { $0.url },
-                              subtotal: entries.filter { !$0.isFolder }.count)
+                              subtotal: entries.filter { !$0.isFolder && !BookFormat.isImage($0.url) }.count + (entries.contains { !$0.isFolder && BookFormat.isImage($0.url) } ? 1 : 0))
         }
         var stack = [try frame(folder)]
         while !stack.isEmpty {

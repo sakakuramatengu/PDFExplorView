@@ -751,11 +751,11 @@ struct BrowserScreen: View {
             return
         }
         guard !isFavorites || !store.favoritesBusy else { return }
-        if row.entry.isFolder {
-            query = ""
-            store.openFolderOrBook(row.entry)
-        } else if let record = row.record, isHistory {
+        if let record = row.record, isHistory {
             store.openHistory(record.relativePath)
+        } else if row.entry.isFolder {
+            query = ""
+            store.enter(row.entry)
         } else { store.openPDF(row.entry) }
     }
 

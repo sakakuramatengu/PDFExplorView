@@ -670,6 +670,21 @@ final class FolderStore: ObservableObject {
         load(newPath)
     }
 
+    // Image pages share one book identity per non-root containing folder.
+    private nonisolated static func bookEntries(_ entries: [FolderEntry], root: URL) -> [FolderEntry] {
+        var result: [FolderEntry] = []
+        var imageFolders = Set<String>()
+        for entry in entries where !entry.isFolder {
+            let parent = entry.url.deletingLastPathComponent()
+            if BookFormat.isImage(entry.url), parent.standardizedFileURL.path != root.standardizedFileURL.path {
+                if imageFolders.insert(parent.standardizedFileURL.path).inserted {
+                    result.append(FolderEntry(url: parent, isFolder: true))
+                }
+            } else { result.append(entry) }
+        }
+        return result
+    }
+
     func markFolder(_ entry: FolderEntry, as state: ReadStatus) {
         guard entry.isFolder, !isBusy, reader == nil, let access = root, let relative = relativePath(for: entry) else { return }
         isBusy = true
@@ -678,7 +693,7 @@ final class FolderStore: ObservableObject {
                 let folder = try LibraryFiles.checkedURL(relative, root: access.url, folder: true)
                 let scanned = try LibraryFiles.scan(folder)
                 guard !scanned.incomplete else { throw FolderError.noResult }
-                let pdfs = scanned.entries.filter { !$0.isFolder }
+                let pdfs = Self.bookEntries(scanned.entries, root: access.url)
                 let paths = pdfs.compactMap { LibraryFiles.relative($0.url, root: access.url) }
                 guard paths.count == pdfs.count, paths.allSatisfy({ RelativePDFPath.components($0) != nil }) else { throw FolderError.invalidPath }
                 return paths
@@ -727,15 +742,15 @@ final class FolderStore: ObservableObject {
     func totalsByFolder() -> [String: ReadingTotals] {
         if let totalsCache { return totalsCache }
         var result: [String: ReadingTotals] = ["": ReadingTotals()]
-        for entry in inventory?.entries ?? [] {
+        let scanned = inventory?.entries ?? []
+        for entry in scanned where entry.isFolder {
+            if let relative = relativePath(for: entry) { result[relative] = ReadingTotals() }
+        }
+        for entry in Self.bookEntries(scanned, root: root?.url ?? URL(fileURLWithPath: "/")) {
             guard let relative = relativePath(for: entry) else { continue }
-            if entry.isFolder {
-                if result[relative] == nil { result[relative] = ReadingTotals() }
-                continue
-            }
             let state = readingHistory.records[relative]?.status ?? .unread
             var parts = relative.components(separatedBy: "/")
-            parts.removeLast()
+            if !entry.isFolder { parts.removeLast() }
             result["", default: ReadingTotals()].add(state)
             while !parts.isEmpty {
                 result[parts.joined(separator: "/"), default: ReadingTotals()].add(state)
@@ -818,7 +833,8 @@ final class FolderStore: ObservableObject {
     func entry(for record: ReadingRecord) -> FolderEntry? {
         guard let parts = RelativePDFPath.components(record.relativePath), let name = parts.last,
               let parent = pathForFolder(Array(parts.dropLast()))?.last else { return nil }
-        return FolderEntry(url: parent.appendingPathComponent(name), isFolder: false)
+        let folder = (readingHistory.trackedFiles ?? []).contains { $0.relativePath == record.relativePath && $0.isFolder }
+        return FolderEntry(url: parent.appendingPathComponent(name), isFolder: folder)
     }
 
     func openLocation(_ record: ReadingRecord) {
@@ -947,7 +963,7 @@ final class FolderStore: ObservableObject {
     }
 
     func record(for entry: FolderEntry) -> ReadingRecord? {
-        guard let key = key(for: entry.url) else { return nil }
+        guard let key = key(for: !entry.isFolder && BookFormat.isImage(entry.url) && self.key(for: entry.url.deletingLastPathComponent()) != nil ? entry.url.deletingLastPathComponent() : entry.url) else { return nil }
         return readingHistory.records[key]
     }
 
@@ -986,7 +1002,7 @@ final class FolderStore: ObservableObject {
     }
 
     func mark(_ entry: FolderEntry, as state: ReadStatus) {
-        guard !entry.isFolder, let key = key(for: entry.url) else { return }
+        guard !entry.isFolder, let key = key(for: BookFormat.isImage(entry.url) && self.key(for: entry.url.deletingLastPathComponent()) != nil ? entry.url.deletingLastPathComponent() : entry.url) else { return }
         mark(key, as: state)
     }
 
@@ -1280,8 +1296,34 @@ final class FolderStore: ObservableObject {
         }
     }
 
+    private var nextBookCandidates: [FolderEntry] = []
+    private var nextBookReaderID: UUID?
+    private func prepareNextBooks(_ item: ReaderItem) {
+        nextBookCandidates = []
+        nextBookReaderID = item.id
+        guard let access = root, let parts = RelativePDFPath.components(item.relativePath),
+              let parent = pathForFolder(Array(parts.dropLast()))?.last else { return }
+        readIO.async {
+            let siblings = (try? FileReader.entries(at: parent)) ?? []
+            var candidates = Self.bookEntries(siblings, root: access.url)
+            for folder in siblings where folder.isFolder {
+                if let children = try? FileReader.entries(at: folder.url),
+                   children.contains(where: { !$0.isFolder && BookFormat.isImage($0.url) }) {
+                    candidates.append(folder)
+                }
+            }
+            let found = candidates
+            DispatchQueue.main.async {
+                guard self.reader?.id == item.id else { return }
+                self.nextBookCandidates = found
+            }
+        }
+    }
+
     func nextVolume(after item: ReaderItem) -> FolderEntry? {
-        let books = entries.filter { !$0.isFolder || readingHistory.records[key(for: $0.url) ?? ""] != nil }.sorted {
+        let candidates = nextBookReaderID == item.id && !nextBookCandidates.isEmpty ? nextBookCandidates : Self.bookEntries(entries, root: item.access.url) + entries.filter { $0.isFolder && readingHistory.records[key(for: $0.url) ?? ""] != nil }
+        var seen = Set<String>()
+        let books = candidates.filter { seen.insert($0.url.standardizedFileURL.path).inserted }.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.url.absoluteString < $1.url.absoluteString : order == .orderedAscending
         }
@@ -1294,7 +1336,7 @@ final class FolderStore: ObservableObject {
         guard !isBusy, reader?.id == item.id, let next = nextVolume(after: item),
               let relative = key(for: next.url) else { return }
         closeReader()
-        open(relativePath: relative, url: next.url, newPath: nil, restoring: false, nextVolume: true)
+        open(relativePath: relative, url: next.url, newPath: pathForFolder(Array(relative.components(separatedBy: "/").dropLast())), restoring: false, nextVolume: true)
     }
 
     func openFolderOrBook(_ entry: FolderEntry) {
@@ -1303,6 +1345,12 @@ final class FolderStore: ObservableObject {
     }
 
     func openPDF(_ entry: FolderEntry) {
+        if !entry.isFolder, BookFormat.isImage(entry.url),
+           let relative = key(for: entry.url.deletingLastPathComponent()) {
+            let folder = entry.url.deletingLastPathComponent()
+            open(relativePath: relative, url: folder, newPath: pathForFolder(relative.components(separatedBy: "/")), restoring: false, selectedImage: entry.name)
+            return
+        }
         guard let relativePath = key(for: entry.url) else { return }
         if path.last?.standardizedFileURL == entry.url.deletingLastPathComponent().standardizedFileURL {
             open(relativePath: relativePath, url: entry.url, newPath: nil, restoring: false)
@@ -1322,7 +1370,7 @@ final class FolderStore: ObservableObject {
         open(relativePath: relativePath, url: url, newPath: folderPath, restoring: restoring)
     }
 
-    private func open(relativePath: String, url: URL, newPath: [URL]?, restoring: Bool, nextVolume: Bool = false, password: String? = nil, savePassword: Bool = false, folderFallback: FolderEntry? = nil) {
+    private func open(relativePath: String, url: URL, newPath: [URL]?, restoring: Bool, nextVolume: Bool = false, password: String? = nil, savePassword: Bool = false, folderFallback: FolderEntry? = nil, selectedImage: String? = nil) {
         guard reader == nil, let access = root,
               let token = beginRead("書籍を読み込んでいます…") else { return }
         let passwordKey = (rootIdentity ?? "") + "/" + relativePath
@@ -1369,10 +1417,16 @@ final class FolderStore: ObservableObject {
                         self.entries = listed
                         self.readingHistory.lastFolder = self.relativeComponents(for: self.path.last ?? url)
                     }
-                    let page = self.readingHistory.opened(relativePath, pageCount: document?.pageCount ?? book?.count ?? 0, nextVolume: nextVolume)
+                    var page = self.readingHistory.opened(relativePath, pageCount: document?.pageCount ?? book?.count ?? 0, nextVolume: nextVolume)
+                    if let selectedImage, let book, let index = book.pages.firstIndex(where: { $0.name == selectedImage }) {
+                        page = index
+                        self.readingHistory.pageChanged(relativePath, pageIndex: index, pageCount: book.count)
+                    }
                     self.saveHistory()
-                    self.reader = ReaderItem(name: url.lastPathComponent, relativePath: relativePath,
+                    let item = ReaderItem(name: url.lastPathComponent, relativePath: relativePath,
                                              initialPage: page, document: document, imageBook: book, access: access)
+                    self.reader = item
+                    self.prepareNextBooks(item)
                 case .failure(let error):
                     if let issue = error as? BookError {
                         if issue == .noImages, let folderFallback { self.enter(folderFallback); return }

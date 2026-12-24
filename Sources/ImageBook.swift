@@ -265,12 +265,6 @@ struct ImageBookCanvas: View {
                     if mode == .spread && !rtl && page + 1 < book.count { ImagePageView(book: book, index: page + 1).id(page + 1) }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 35).onEnded { v in
-                        guard abs(v.translation.width) > abs(v.translation.height) else { return }
-                        let forward = rtl ? v.translation.width > 0 : v.translation.width < 0
-                        if mode == .spread && forward && page + 1 < book.count { onAdvance(2) }
-                        else { onAdvance(forward ? 1 : -1) }
-                    })
                     .overlay {
                         HStack(spacing: 0) {
                             Color.clear.contentShape(Rectangle()).onTapGesture { onAdvance(rtl ? 1 : -1) }.frame(width: geometry.size.width * 0.3)
@@ -278,6 +272,12 @@ struct ImageBookCanvas: View {
                             Color.clear.contentShape(Rectangle()).onTapGesture { onAdvance(rtl ? -1 : 1) }.frame(width: geometry.size.width * 0.3)
                         }.allowsHitTesting(true)
                     }
+                    .simultaneousGesture(DragGesture(minimumDistance: 35).onEnded { v in
+                        guard abs(v.translation.width) > abs(v.translation.height) else { return }
+                        let forward = rtl ? v.translation.width > 0 : v.translation.width < 0
+                        if mode == .spread && forward && page + 1 < book.count { onAdvance(2) }
+                        else { onAdvance(forward ? 1 : -1) }
+                    })
                     .onChange(of: jump) { value in if let value { onPage(value.index) } }
             }
         }.background(paperBlack ? Color.black : Color.white)

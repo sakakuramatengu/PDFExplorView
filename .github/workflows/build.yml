@@ -35,6 +35,7 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/PDFExplorView.app Payload/
+          cp "$RUNNER_TEMP/libarchive/COPYING" Payload/PDFExplorView.app/libarchive-LICENSE.txt
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/PDFExplorView.app/Info.plist
           version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/PDFExplorView.app/Info.plist)
           [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || exit 1
