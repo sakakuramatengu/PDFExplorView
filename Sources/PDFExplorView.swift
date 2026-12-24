@@ -53,7 +53,7 @@ struct ContentView: View {
                                   openLocation: { _ in }, openFolder: openFolder)
                     .tabItem { Label("ブラウズ", systemImage: "folder") }.tag("browse")
 
-                    SettingsScreen(store: store, settings: settings, chooseRoot: { showPicker = true })
+                    SettingsScreen(store: store, settings: settings, chooseRoot: { showPicker = true }, openFolder: { openFolder($0, false) })
                         .tabItem { Label("設定", systemImage: "gearshape") }.tag("settings")
                 }
             }

@@ -4,6 +4,7 @@ import SwiftUI
 struct ReadingStatsScreen: View {
     @ObservedObject var store: FolderStore
     let initialFolder: FolderEntry?
+    let openFolder: (FolderEntry) -> Void
     @State private var scope = ""
     @State private var sort = "name"
     @State private var initialized = false
@@ -70,7 +71,7 @@ struct ReadingStatsScreen: View {
                     ForEach(folders, id: \.id) { folder in
                         if let path = store.relativePath(for: folder) {
                             let child = totals[path] ?? ReadingTotals()
-                            Button { scope = path } label: {
+                            Button { openFolder(folder) } label: {
                                 VStack(alignment: .leading, spacing: 5) {
                                     HStack(spacing: 8) {
                                         Image(systemName: "folder").foregroundStyle(Color.accentColor)

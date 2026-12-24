@@ -74,6 +74,7 @@ struct SettingsScreen: View {
     @ObservedObject var store: FolderStore
     @ObservedObject var settings: DisplaySettings
     let chooseRoot: () -> Void
+    let openFolder: (FolderEntry) -> Void
     @AppStorage("pdfexplorview.restoreLastPDF.v1") private var resume = true
     @AppStorage("pdfexplorview.keepAwake.v1") private var keepAwake = false
     @AppStorage("pdfexplorview.autoRead.v1") private var autoRead = true
@@ -89,7 +90,7 @@ struct SettingsScreen: View {
                             .foregroundStyle(.white).frame(width: 48, height: 48)
                             .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("PDFExplorView").font(.headline)
+                            Text("BookExView").font(.headline)
                             Text("Ver " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.2"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -154,7 +155,7 @@ struct SettingsScreen: View {
                 }
                 Section("データ管理") {
                     NavigationLink("閲覧状況集計") {
-                        ReadingStatsScreen(store: store, initialFolder: nil)
+                        ReadingStatsScreen(store: store, initialFolder: nil, openFolder: openFolder)
                     }.disabled(store.rootName == nil)
                     LabeledContent("お気に入り", value: "\(store.favorites.count)件")
                     LabeledContent("閲覧履歴", value: "\(store.viewedRecords.count)件")

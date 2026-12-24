@@ -169,7 +169,10 @@ struct BrowserScreen: View {
             }
             .sheet(item: $statsEntry) { entry in
                 NavigationStack {
-                    ReadingStatsScreen(store: store, initialFolder: entry)
+                    ReadingStatsScreen(store: store, initialFolder: entry, openFolder: { folder in
+                        statsEntry = nil
+                        openFolder(folder, false)
+                    })
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { statsEntry = nil } } }
                 }
             }
