@@ -1,12 +1,6 @@
 name: Build IPA
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'Sources/**'
-      - 'project.yml'
-      - '.github/workflows/build.yml'
 permissions:
   contents: read
 jobs:
