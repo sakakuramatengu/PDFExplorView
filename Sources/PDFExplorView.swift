@@ -28,7 +28,8 @@ struct ContentView: View {
                               isFavorite: store.favorite(forPDF: item.relativePath) != nil,
                               favoriteBusy: store.favoritesBusy,
                               onFavorite: { store.toggleReaderFavorite(item) },
-                              onClose: { store.closeReader() }, onPage: { index in
+                              onClose: { store.closeReader() }, nextName: store.nextVolume(after: item)?.name,
+                              onNext: { store.openNextVolume(after: item) }, onPage: { index in
                     store.updatePage(readerID: item.id, pageIndex: index)
                 })
                 .id(item.id)

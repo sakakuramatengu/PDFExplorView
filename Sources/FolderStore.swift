@@ -736,6 +736,23 @@ final class FolderStore: ObservableObject {
         }
     }
 
+    func nextVolume(after item: ReaderItem) -> FolderEntry? {
+        let books = entries.filter { !$0.isFolder }.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.url.absoluteString < $1.url.absoluteString : order == .orderedAscending
+        }
+        guard let index = books.firstIndex(where: { key(for: $0.url) == item.relativePath }),
+              index + 1 < books.count else { return nil }
+        return books[index + 1]
+    }
+
+    func openNextVolume(after item: ReaderItem) {
+        guard !isBusy, reader?.id == item.id, let next = nextVolume(after: item),
+              let relative = key(for: next.url) else { return }
+        closeReader()
+        open(relativePath: relative, url: next.url, newPath: nil, restoring: false, nextVolume: true)
+    }
+
     func openPDF(_ entry: FolderEntry) {
         guard !entry.isFolder, let relativePath = key(for: entry.url) else { return }
         if path.last?.standardizedFileURL == entry.url.deletingLastPathComponent().standardizedFileURL {
@@ -756,7 +773,7 @@ final class FolderStore: ObservableObject {
         open(relativePath: relativePath, url: url, newPath: folderPath, restoring: restoring)
     }
 
-    private func open(relativePath: String, url: URL, newPath: [URL]?, restoring: Bool) {
+    private func open(relativePath: String, url: URL, newPath: [URL]?, restoring: Bool, nextVolume: Bool = false) {
         guard !isBusy, reader == nil, let access = root else { return }
         isBusy = true
         io.async {
@@ -792,7 +809,7 @@ final class FolderStore: ObservableObject {
                         self.entries = listed
                         self.readingHistory.lastFolder = self.relativeComponents(for: self.path.last ?? url)
                     }
-                    let page = self.readingHistory.opened(relativePath, pageCount: document.pageCount)
+                    let page = self.readingHistory.opened(relativePath, pageCount: document.pageCount, nextVolume: nextVolume)
                     self.saveHistory()
                     self.reader = ReaderItem(name: url.lastPathComponent, relativePath: relativePath,
                                              initialPage: page, document: document, access: access)

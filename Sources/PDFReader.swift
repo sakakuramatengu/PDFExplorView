@@ -16,6 +16,8 @@ struct PDFReaderView: View {
     let favoriteBusy: Bool
     let onFavorite: () -> Void
     let onClose: () -> Void
+    let nextName: String?
+    let onNext: () -> Void
     let onPage: (Int) -> Void
 
     @AppStorage("pdfexplorview.keepAwake.v1") private var keepAwake = false
@@ -28,15 +30,18 @@ struct PDFReaderView: View {
     @State private var sliderPage: Double
     @State private var sliding = false
     @State private var showJump = false
+    @State private var showNext = false
     @State private var pageText = ""
 
-    init(item: ReaderItem, values: DisplayValues, isFavorite: Bool, favoriteBusy: Bool, onFavorite: @escaping () -> Void, onClose: @escaping () -> Void, onPage: @escaping (Int) -> Void) {
+    init(item: ReaderItem, values: DisplayValues, isFavorite: Bool, favoriteBusy: Bool, onFavorite: @escaping () -> Void, onClose: @escaping () -> Void, nextName: String?, onNext: @escaping () -> Void, onPage: @escaping (Int) -> Void) {
         self.item = item
         self.values = values
         self.isFavorite = isFavorite
         self.favoriteBusy = favoriteBusy
         self.onFavorite = onFavorite
         self.onClose = onClose
+        self.nextName = nextName
+        self.onNext = onNext
         self.onPage = onPage
         _currentPage = State(initialValue: item.initialPage)
         _sliderPage = State(initialValue: Double(item.initialPage + 1))
@@ -52,8 +57,14 @@ struct PDFReaderView: View {
                 currentPage = index
                 if !sliding { sliderPage = Double(index + 1) }
                 onPage(index)
-            }, onTap: {
+            }, onTap: { fraction in
+                if mode != .vertical && fraction < 0.30 {
+                    advance(rtl ? 1 : -1)
+                } else if mode != .vertical && fraction > 0.70 {
+                    advance(rtl ? -1 : 1)
+                } else {
                 withAnimation(.easeInOut(duration: 0.15)) { controlsVisible.toggle() }
+                }
             })
             .id(mode.rawValue + String(rtl))
             .ignoresSafeArea(edges: .bottom)
@@ -119,8 +130,7 @@ struct PDFReaderView: View {
                             Button { pageText = String(currentPage + 1); showJump = true } label: { Image(systemName: "magnifyingglass") }
                                 .accessibilityLabel("ページ移動")
                             Spacer()
-                            Button { requestPage(currentPage + 1) } label: { Label("次", systemImage: "chevron.right") }
-                                .disabled(currentPage >= item.document.pageCount - 1)
+                            Button { advance(1) } label: { Label(currentPage >= item.document.pageCount - 1 ? "次の巻へ" : "次", systemImage: "chevron.right") }
                         }.font(.subheadline)
                     }.padding(.horizontal, 14).padding(.vertical, 9).background(.regularMaterial)
                 }.transition(.opacity)
@@ -135,11 +145,26 @@ struct PDFReaderView: View {
             }
             Button("キャンセル", role: .cancel) {}
         } message: { Text("1〜\(item.document.pageCount)ページ") }
+        .alert(nextName == nil ? "次の巻はありません" : "次の巻を読みますか？", isPresented: $showNext) {
+            if nextName != nil { Button("次の巻を開く", action: onNext) }
+            Button("一覧に戻る", action: onClose)
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text(nextName.map { "次の巻：\($0)" } ?? "")
+        }
         .onAppear {
             previousIdle = UIApplication.shared.isIdleTimerDisabled
             if keepAwake { UIApplication.shared.isIdleTimerDisabled = true }
         }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = previousIdle }
+    }
+
+    private func advance(_ delta: Int) {
+        if delta > 0 && currentPage >= item.document.pageCount - 1 {
+            showNext = true
+        } else {
+            requestPage(currentPage + delta)
+        }
     }
 
     private func requestPage(_ index: Int) {
@@ -174,7 +199,7 @@ struct PDFCanvas: UIViewRepresentable {
     let gap: String
     let jump: PageJump?
     let onPage: (Int) -> Void
-    let onTap: () -> Void
+    let onTap: (CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(document: document, initialPage: initialPage, onPage: onPage, onTap: onTap)
@@ -226,9 +251,9 @@ struct PDFCanvas: UIViewRepresentable {
         // even if UIScrollView has already cleared isDecelerating.
         private let scrollSettleTime: TimeInterval = 0.12
         var onPage: (Int) -> Void
-        var onTap: () -> Void
+        var onTap: (CGFloat) -> Void
 
-        init(document: PDFDocument, initialPage: Int, onPage: @escaping (Int) -> Void, onTap: @escaping () -> Void) {
+        init(document: PDFDocument, initialPage: Int, onPage: @escaping (Int) -> Void, onTap: @escaping (CGFloat) -> Void) {
             self.document = document
             let index = min(max(initialPage, 0), max(document.pageCount - 1, 0))
             target = index
@@ -376,7 +401,7 @@ struct PDFCanvas: UIViewRepresentable {
         }
 
         @objc private func tapped(_ gesture: UITapGestureRecognizer) {
-            if gesture.state == .ended, isStationary() { onTap() }
+            if gesture.state == .ended, isStationary(), let view, view.bounds.width > 0 { onTap(gesture.location(in: view).x / view.bounds.width) }
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

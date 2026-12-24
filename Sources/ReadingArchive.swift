@@ -63,8 +63,9 @@ struct RootReadingHistory: Codable {
         readerWasOpen = false
     }
 
-    mutating func opened(_ path: String, pageCount: Int, now: Date = Date()) -> Int {
+    mutating func opened(_ path: String, pageCount: Int, now: Date = Date(), nextVolume: Bool = false) -> Int {
         var record = records[path] ?? ReadingRecord(relativePath: path)
+        if nextVolume && record.status != .reading { record.pageIndex = 0 }
         record.pageCount = max(1, pageCount)
         record.pageIndex = min(max(0, record.pageIndex), record.pageCount - 1)
         record.viewedAt = now
