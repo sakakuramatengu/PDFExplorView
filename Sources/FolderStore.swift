@@ -300,7 +300,7 @@ final class FolderStore: ObservableObject {
                 switch result {
                 case .success(let paths):
                     var history = self.readingHistory
-                    for path in paths { history.mark(path, status: state) }
+                    for path in paths { history.markStatusOnly(path, status: state) }
                     self.readingHistory = history
                     self.saveHistory { saved in
                         if saved {

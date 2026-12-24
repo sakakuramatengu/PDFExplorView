@@ -92,6 +92,12 @@ struct RootReadingHistory: Codable {
         readerWasOpen = true
     }
 
+    mutating func markStatusOnly(_ path: String, status: ReadStatus) {
+        var record = records[path] ?? ReadingRecord(relativePath: path)
+        record.status = status
+        records[path] = record
+    }
+
     mutating func mark(_ path: String, status: ReadStatus) {
         var record = records[path] ?? ReadingRecord(relativePath: path)
         record.status = status

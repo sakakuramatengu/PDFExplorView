@@ -183,12 +183,10 @@ struct BrowserScreen: View {
     }
 
     private func batchAlert(_ request: BatchMark) -> Alert {
-        let title = "フォルダ内を一括" + request.state.title + "化"
-        var message = "「" + request.entry.name + "」内のPDFを、サブフォルダも含めてすべて" + request.state.title + "にします。"
-        if request.state == .unread { message += "\n保存ページは先頭に戻ります。" }
-        message += "\nPDF本体は変更しません。"
+        let title = "配下のPDFをすべて" + request.state.title + "にする"
+        let message = "「" + request.entry.name + "」フォルダ配下のすべてのPDFを" + request.state.title + "にします。PDFファイル自体は変更されません。"
         return Alert(title: Text(title), message: Text(message),
-                     primaryButton: .destructive(Text("実行")) {
+                     primaryButton: .destructive(Text(request.state.title + "にする")) {
                          store.markFolder(request.entry, as: request.state)
                      },
                      secondaryButton: .cancel(Text("キャンセル")))
