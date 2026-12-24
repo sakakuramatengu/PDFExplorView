@@ -124,8 +124,13 @@ struct RegisteredRoot: Codable, Identifiable {
 final class FolderStore: ObservableObject {
     @Published private(set) var rootName: String?
     @Published private(set) var path: [URL] = []
+    // Separate directory-list identity from reading metadata revisions.
+    private(set) var listingRevision = UUID()
     @Published private(set) var entries: [FolderEntry] = [] {
-        didSet { rowsRevision = UUID() }
+        didSet {
+            listingRevision = UUID()
+            rowsRevision = UUID()
+        }
     }
     @Published private(set) var isBusy = false
     @Published private(set) var status = "ルートフォルダを選択してください。"

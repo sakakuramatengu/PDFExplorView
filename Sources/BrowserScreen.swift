@@ -258,7 +258,18 @@ struct BrowserScreen: View {
             } message: { request in
                 Text(deleteMessage(request.items))
             }
-            .onChange(of: store.currentFolderKey) { _ in selecting = false; selected.removeAll(); editing = nil }
+            .onChange(of: store.currentFolderKey) { _ in
+                selecting = false; selected.removeAll(); editing = nil
+                cachedRows.key = nil
+                cachedRows.visibleAnchor = nil
+                resetPosition()
+            }
+            .onChange(of: store.listingRevision) { _ in
+                if isBrowse {
+                    cachedRows.visibleAnchor = nil
+                    resetPosition()
+                }
+            }
             .onChange(of: query) { _ in editing = nil; selected.removeAll() }
             .onDisappear { ScrollAnchors.shared.flush() }
             .onChange(of: isActive) { active in
@@ -406,6 +417,12 @@ struct BrowserScreen: View {
                        busy: store.isBusy, searchRevision: searchRevision)
     }
 
+    private var viewportKey: String {
+        // Recreate the browse viewport after a directory listing is committed,
+        // not when a thumbnail or reading record changes.
+        isBrowse ? contextKey + "|" + store.listingRevision.uuidString : contextKey
+    }
+
     private var itemList: some View {
         let items: [BrowserRow] = rows
         return VStack(spacing: 0) {
@@ -432,8 +449,7 @@ struct BrowserScreen: View {
             }
             GeometryReader { geometry in
                 scrollArea(items, width: geometry.size.width)
-                    // A different library must not inherit the old lazy scroll viewport.
-                    .id(store.rootIdentity ?? "no-root")
+                    .id(viewportKey)
             }
         }
     }
@@ -510,20 +526,29 @@ struct BrowserScreen: View {
         .padding(.horizontal, 9)
     }
 
+    @ViewBuilder
     private func listRows(_ items: [BrowserRow], width: CGFloat) -> some View {
         let cellWidth = max(0, width - 24)
-        return LazyVStack(spacing: 0) {
-            ForEach(items) { row in
-                cell(row, grid: false, availableWidth: cellWidth)
-                Divider().padding(.leading, 40)
-            }
+        if items.count <= 20 {
+            VStack(spacing: 0) { listCells(items, width: cellWidth) }
+                .padding(.horizontal, 12)
+        } else {
+            LazyVStack(spacing: 0) { listCells(items, width: cellWidth) }
+                .padding(.horizontal, 12)
         }
-        .padding(.horizontal, 12)
+    }
+
+    private func listCells(_ items: [BrowserRow], width: CGFloat) -> some View {
+        ForEach(items) { row in
+            cell(row, grid: false, availableWidth: width)
+            Divider().padding(.leading, 40)
+        }
     }
 
     private func restorePosition(_ proxy: ScrollViewProxy, items: [BrowserRow]) async {
         guard isActive, !store.isBusy, !items.isEmpty else { return }
         let ctx = contextKey
+        let viewport = viewportKey
         anchorContext = ctx
         positionReady = false
         let token = restoreToken
@@ -532,11 +557,13 @@ struct BrowserScreen: View {
             ?? items.first?.id.absoluteString
         if let target {
             await Task.yield()
-            guard !Task.isCancelled, token == restoreToken, ctx == contextKey, !store.isBusy else { return }
+            guard !Task.isCancelled, token == restoreToken, ctx == contextKey,
+                  viewport == viewportKey, !store.isBusy else { return }
             proxy.scrollTo(target, anchor: .top)
         }
         try? await Task.sleep(nanoseconds: 120_000_000)
-        guard !Task.isCancelled, token == restoreToken else { return }
+        guard !Task.isCancelled, token == restoreToken, viewport == viewportKey,
+              ctx == contextKey, !store.isBusy else { return }
         positionReady = true
     }
 
