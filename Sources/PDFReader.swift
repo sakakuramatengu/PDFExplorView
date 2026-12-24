@@ -219,12 +219,14 @@ struct PDFCanvas: UIViewRepresentable {
         view.backgroundColor = paperBlack ? .black : .white
         view.displayMode = mode == .vertical ? .singlePageContinuous : mode == .horizontal ? .singlePage : .twoUpContinuous
         view.displayDirection = mode == .vertical ? .vertical : .horizontal
+        view.semanticContentAttribute = mode != .vertical && rtl ? .forceRightToLeft : .forceLeftToRight
         view.displaysRTL = mode != .vertical && rtl
         view.displaysPageBreaks = gap != "none"
         let margin: CGFloat = gap == "none" ? 0 : gap == "small" ? 2 : 6
         view.pageBreakMargins = UIEdgeInsets(top: margin, left: margin, bottom: margin, right: margin)
         view.document = document
         if mode == .horizontal { view.usePageViewController(true, withViewOptions: nil) }
+        view.displaysRTL = mode != .vertical && rtl
         view.autoScales = true
         view.alpha = 0
         view.isUserInteractionEnabled = false

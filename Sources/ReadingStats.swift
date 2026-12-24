@@ -8,6 +8,12 @@ struct ReadingStatsScreen: View {
     @State private var scope = ""
     @State private var sort = "name"
     @State private var initialized = false
+    @State private var batch: BatchMark?
+    private struct BatchMark: Identifiable {
+        let id = UUID()
+        let entry: FolderEntry
+        let state: ReadStatus
+    }
 
     private var name: String {
         scope.isEmpty ? (store.rootName ?? "ルート") : (scope.components(separatedBy: "/").last ?? scope)
@@ -71,6 +77,7 @@ struct ReadingStatsScreen: View {
                     ForEach(folders, id: \.id) { folder in
                         if let path = store.relativePath(for: folder) {
                             let child = totals[path] ?? ReadingTotals()
+                            HStack(spacing: 12) {
                             Button { openFolder(folder) } label: {
                                 VStack(alignment: .leading, spacing: 5) {
                                     HStack(spacing: 8) {
@@ -86,6 +93,13 @@ struct ReadingStatsScreen: View {
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }.padding(.vertical, 3)
                             }.buttonStyle(.plain)
+                            Menu {
+                                Button("配下のPDFをすべて既読にする") { batch = BatchMark(entry: folder, state: .read) }
+                                Button("配下のPDFをすべて未読にする") { batch = BatchMark(entry: folder, state: .unread) }
+                            } label: {
+                                Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
+                            }.buttonStyle(.borderless).disabled(store.isBusy)
+                            }
                         }
                     }
                 }
@@ -100,6 +114,12 @@ struct ReadingStatsScreen: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+        }
+        .alert(item: $batch) { request in
+            Alert(title: Text("配下のPDFをすべて" + request.state.title + "にする"),
+                  message: Text("「" + request.entry.name + "」フォルダ配下のすべてのPDFを" + request.state.title + "にします。PDFファイル自体は変更されません。"),
+                  primaryButton: .destructive(Text(request.state.title + "にする")) { store.markFolder(request.entry, as: request.state) },
+                  secondaryButton: .cancel(Text("キャンセル")))
         }
         .navigationTitle("閲覧状況集計")
         .navigationBarTitleDisplayMode(.inline)

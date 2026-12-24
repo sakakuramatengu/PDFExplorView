@@ -438,6 +438,7 @@ struct BrowserScreen: View {
             activateRow(row, missing: missing)
         }
         .disabled(store.isBusy)
+        .contentShape(Rectangle())
         .contextMenu { contextActions(row, missing: missing, favorite: favorite) }
         .id(row.id.absoluteString)
         .background { anchorMarker(row) }
