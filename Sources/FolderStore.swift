@@ -319,6 +319,31 @@ final class FolderStore: ObservableObject {
         }
     }
 
+    // Persist destinations per authorized root; never restore a path from a different library.
+    private var moveHistoryKey: String? {
+        rootIdentity.map { "pdfexplorview.moveDestinations.v1." + $0 }
+    }
+    var recentMoveDestinations: [String] {
+        guard let key = moveHistoryKey else { return [] }
+        return UserDefaults.standard.stringArray(forKey: key) ?? []
+    }
+    var currentRelativeFolder: String {
+        path.last.flatMap { relativeComponents(for: $0)?.joined(separator: "/") } ?? ""
+    }
+    func rememberMoveDestination(_ relative: String) {
+        guard let key = moveHistoryKey else { return }
+        let next = [relative] + recentMoveDestinations.filter { $0 != relative }
+        UserDefaults.standard.set(Array(next.prefix(10)), forKey: key)
+    }
+
+    func canMove(_ items: [FolderEntry], to destination: String) -> Bool {
+        guard !items.isEmpty else { return false }
+        return !items.contains { item in
+            guard let source = relativePath(for: item), !source.isEmpty else { return true }
+            return item.isFolder && (destination == source || destination.hasPrefix(source + "/"))
+        }
+    }
+
     func managementFolders(_ relative: String) async throws -> [FolderEntry] {
         guard let access = root else { throw FolderError.invalidPath }
         return try await withCheckedThrowingContinuation { continuation in
@@ -350,12 +375,23 @@ final class FolderStore: ObservableObject {
         }
     }
 
-    func manageMove(_ items: [FolderEntry], destination: String, rename: String? = nil) async throws {
+    func manageRename(_ item: FolderEntry, name: String) async throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard validName(name), let old = relativePath(for: item) else { throw FolderError.invalidPath }
+        let parent = old.components(separatedBy: "/").dropLast().joined(separator: "/")
+        let ext = "." + item.url.pathExtension
+        let target = item.isFolder ? name : (name.lowercased().hasSuffix(ext.lowercased()) ? String(name.dropLast(ext.count)) + ext : name + ext)
+        guard item.isFolder || !String(target.dropLast(ext.count)).isEmpty else { throw FolderError.invalidPath }
+        try await manageMove([item], destination: parent, rename: target)
+    }
+
+    func manageMove(_ items: [FolderEntry], destination: String, rename: String? = nil, returnTo: String? = nil) async throws {
         guard !isBusy, reader == nil, let access = root, !items.isEmpty,
-              rename == nil || (items.count == 1 && validName(rename!)) else { throw FolderError.invalidPath }
+              rename == nil || (items.count == 1 && validName(rename!)), canMove(items, to: destination) else { throw FolderError.invalidPath }
         let sources = items.compactMap { entry in relativePath(for: entry).map { ($0, entry.isFolder, entry.name) } }
         guard sources.count == items.count, sources.allSatisfy({ !$0.0.isEmpty }) else { throw FolderError.invalidPath }
         isBusy = true
+        let origin = returnTo ?? currentRelativeFolder
         let outcome: ([(String, String, Bool)], String?) = await withCheckedContinuation { continuation in
             io.async {
                 var moved: [(String, String, Bool)] = []
@@ -380,14 +416,16 @@ final class FolderStore: ObservableObject {
                     for (source, target, old, new, folder) in plans {
                         var coordinationError: NSError?
                         var moveError: Error?
+                        var didMove = false
                         let coordinator = NSFileCoordinator(filePresenter: nil)
                         coordinator.coordinate(writingItemAt: source, options: .forMoving, writingItemAt: target, options: [], error: &coordinationError) { from, to in
-                            do { try FileManager.default.moveItem(at: from, to: to) }
+                            do { try FileManager.default.moveItem(at: from, to: to); didMove = true }
                             catch { moveError = error }
                         }
+                        if didMove { moved.append((old, new, folder)) }
                         if let moveError { throw moveError }
                         if let coordinationError { throw coordinationError }
-                        moved.append((old, new, folder))
+                        if !didMove { throw FolderError.noResult }
                     }
                     continuation.resume(returning: (moved, nil))
                 } catch { continuation.resume(returning: (moved, error.localizedDescription)) }
@@ -416,13 +454,80 @@ final class FolderStore: ObservableObject {
         BrowserAssets.clear()
         assetRevision = UUID()
         forwardPaths.removeAll()
-        let saved = history.lastFolder ?? []
-        if let target = pathForFolder(saved) { load(target, recoverAncestor: true) }
+        if rename == nil && !outcome.0.isEmpty { rememberMoveDestination(destination) }
+        // Reload the source view, not the destination. If the source folder
+        // itself was moved, recover the nearest surviving ancestor.
+        var saved = origin
+        for (old, new, folder) in outcome.0 where folder {
+            if saved == old { saved = new }
+            else if saved.hasPrefix(old + "/") { saved = new + String(saved.dropFirst(old.count)) }
+        }
+        if let target = pathForFolder(saved.isEmpty ? [] : saved.components(separatedBy: "/")) { load(target, recoverAncestor: true) }
         if inventory != nil { refreshInventory() }
         if let error = outcome.1 {
             throw NSError(domain: "BookExView", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(outcome.0.count)件移動済み。残りは未移動。\n" + error])
         }
         actionMessage = "\(outcome.0.count)件の変更が完了しました。"
+    }
+
+    // Deletion is intentionally explicit and permanent: a provider might not
+    // offer a recoverable trash. Only coordinates user-selected in-root URLs.
+    func manageDelete(_ items: [FolderEntry]) async throws {
+        guard !isBusy, reader == nil, let access = root, !items.isEmpty else { throw FolderError.invalidPath }
+        let candidates = items.compactMap { entry in relativePath(for: entry).map { ($0, entry.isFolder) } }
+        guard candidates.count == items.count, candidates.allSatisfy({ !$0.0.isEmpty }) else { throw FolderError.invalidPath }
+        // A selected parent already includes its descendants.
+        let sources = candidates.filter { candidate in
+            !candidates.contains { $0.1 && $0.0 != candidate.0 && candidate.0.hasPrefix($0.0 + "/") }
+        }
+        let origin = currentRelativeFolder
+        isBusy = true
+        let outcome: ([(String, Bool)], String?) = await withCheckedContinuation { continuation in
+            io.async {
+                var deleted: [(String, Bool)] = []
+                do {
+                    let plans = try sources.map { old, folder in
+                        (try LibraryFiles.checkedURL(old, root: access.url, folder: folder), old, folder)
+                    }
+                    for (source, old, folder) in plans {
+                        var coordinationError: NSError?
+                        var deletionError: Error?
+                        var didDelete = false
+                        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: source, options: .forDeleting, error: &coordinationError) { actual in
+                            do { try FileManager.default.removeItem(at: actual); didDelete = true }
+                            catch { deletionError = error }
+                        }
+                        if didDelete { deleted.append((old, folder)) }
+                        if let deletionError { throw deletionError }
+                        if let coordinationError { throw coordinationError }
+                        if !didDelete { throw FolderError.noResult }
+                    }
+                    continuation.resume(returning: (deleted, nil))
+                } catch { continuation.resume(returning: (deleted, error.localizedDescription)) }
+            }
+        }
+        // Remove metadata only for items the filesystem actually deleted.
+        func removed(_ path: String) -> Bool {
+            outcome.0.contains { old, folder in path == old || (folder && path.hasPrefix(old + "/")) }
+        }
+        var history = readingHistory
+        history.records = history.records.filter { !removed($0.key) }
+        history.favorites?.removeAll { removed($0.relativePath) }
+        history.trackedFiles?.removeAll { removed($0.relativePath) }
+        if let last = history.lastOpened, removed(last) { history.lastOpened = nil; history.closedReader() }
+        readingHistory = history
+        missingFavorites.formIntersection(Set(favorites.map { $0.id }))
+        saveHistory()
+        isBusy = false
+        BrowserAssets.clear()
+        assetRevision = UUID()
+        forwardPaths.removeAll()
+        if let target = pathForFolder(origin.isEmpty ? [] : origin.components(separatedBy: "/")) { load(target, recoverAncestor: true) }
+        if inventory != nil { refreshInventory() }
+        if let error = outcome.1 {
+            throw NSError(domain: "BookExView", code: 3, userInfo: [NSLocalizedDescriptionKey: "\(outcome.0.count)件削除済み。残りは未削除。\n" + error])
+        }
+        actionMessage = "\(outcome.0.count)件を削除しました。"
     }
 
     func showParent(of entry: FolderEntry) {
@@ -842,7 +947,12 @@ final class FolderStore: ObservableObject {
         load(Array(path.prefix(index + 1)))
     }
 
-    private func load(_ newPath: [URL], recoverAncestor: Bool = false) {
+    func navigateDuringDrag(_ relative: String) {
+        guard let target = pathForFolder(relative.isEmpty ? [] : relative.components(separatedBy: "/")) else { return }
+        load(target, refreshTrackingOnLoad: false)
+    }
+
+    private func load(_ newPath: [URL], recoverAncestor: Bool = false, refreshTrackingOnLoad: Bool = true) {
         guard !isBusy, let access = root, !newPath.isEmpty else { return }
         isBusy = true
         io.async {
@@ -879,7 +989,7 @@ final class FolderStore: ObservableObject {
                     self.path = valid
                     self.entries = listed
                     self.persistFolder()
-                    self.refreshTracking()
+                    if refreshTrackingOnLoad { self.refreshTracking() }
                     if recoverAncestor && valid.count != newPath.count {
                         self.status = "前回のフォルダが見つからないため上位フォルダを表示しました"
                     }
@@ -988,3 +1098,4 @@ final class FolderStore: ObservableObject {
         }
     }
 }
+

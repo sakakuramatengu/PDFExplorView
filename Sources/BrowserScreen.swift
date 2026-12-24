@@ -34,6 +34,7 @@ private struct RowsKey: Equatable {
 private final class BrowserRowsCache {
     var key: RowsKey?
     var rows: [BrowserRow] = []
+    var visibleAnchor: String?
 }
 
 @MainActor
@@ -53,6 +54,14 @@ struct BrowserScreen: View {
     @State private var selected: Set<URL> = []
     @State private var management: ManagementRequest?
     @State private var statsEntry: FolderEntry?
+    @State private var editing: FolderEntry?
+    @State private var renameText = ""
+    @State private var deleteRequest: DeleteRequest?
+    @State private var dragMove: BrowserMoveDrag?
+    private struct DeleteRequest: Identifiable {
+        let id = UUID()
+        let items: [FolderEntry]
+    }
     @AppStorage("pdfexplorview.favoriteSort.v1") private var favoriteSort = "added"
     private var isBrowse: Bool { !isHistory && !isFavorites }
     private struct BatchMark: Identifiable {
@@ -62,6 +71,7 @@ struct BrowserScreen: View {
     }
     @State private var results: [FolderEntry] = []
     @State private var searchRevision = UUID()
+    @State private var managementRevision = UUID()
     @State private var cachedRows = BrowserRowsCache()
     @State private var searching = false
     @State private var showListSettings = false
@@ -76,7 +86,7 @@ struct BrowserScreen: View {
         if isFavorites { return "favorite/" + rootKey }
         return "browse/" + store.currentFolderKey
     }
-    private var searchKey: String { store.currentFolderKey + "|" + query.trimmingCharacters(in: .whitespacesAndNewlines) + "|" + String(isActive) }
+    private var searchKey: String { store.currentFolderKey + "|" + query.trimmingCharacters(in: .whitespacesAndNewlines) + "|" + String(isActive) + "|" + managementRevision.uuidString }
     private var rows: [BrowserRow] {
         let key = RowsKey(revision: store.rowsRevision, context: contextKey, query: query,
                           filter: filter, sort: isFavorites ? favoriteSort : config.sort.rawValue, searchRevision: searchRevision)
@@ -171,7 +181,7 @@ struct BrowserScreen: View {
                 }
             }
             .sheet(item: $management) { request in
-                FileManagementScreen(store: store, request: request) { selecting = false; selected.removeAll(); query = "" }
+                FileManagementScreen(store: store, request: request) { selecting = false; selected.removeAll(); managementRevision = UUID() }
             }
             .sheet(item: $statsEntry) { entry in
                 NavigationStack {
@@ -183,10 +193,17 @@ struct BrowserScreen: View {
                 }
             }
             .alert(item: $batch) { request in batchAlert(request) }
-            .onChange(of: store.currentFolderKey) { _ in selecting = false; selected.removeAll() }
+            .confirmationDialog("削除の確認", isPresented: Binding(get: { deleteRequest != nil }, set: { if !$0 { deleteRequest = nil } }), titleVisibility: .visible, presenting: deleteRequest) { request in
+                Button("\(request.items.count)件を完全に削除", role: .destructive) { performDelete(request.items) }
+                Button("キャンセル", role: .cancel) {}
+            } message: { request in
+                Text(deleteMessage(request.items))
+            }
+            .onChange(of: store.currentFolderKey) { _ in selecting = false; selected.removeAll(); editing = nil }
+            .onChange(of: query) { _ in editing = nil; selected.removeAll() }
             .onDisappear { ScrollAnchors.shared.flush() }
             .onChange(of: isActive) { active in
-                if active { resetPosition() } else { ScrollAnchors.shared.flush() }
+                if active { resetPosition() } else { editing = nil; dragMove = nil; ScrollAnchors.shared.flush() }
             }
             .task(id: searchKey) { await updateSearch() }
         }
@@ -222,13 +239,13 @@ struct BrowserScreen: View {
         VStack(spacing: 7) {
             HStack(spacing: 10) {
                 if isBrowse {
-                    Button { query = ""; store.goUp() } label: { Image(systemName: "chevron.left").frame(width: 28, height: 36).contentShape(Rectangle()) }
+                    Button { dragMove = nil; query = ""; store.goUp() } label: { Image(systemName: "chevron.left").frame(width: 28, height: 36).contentShape(Rectangle()) }
                         .disabled(store.path.count <= 1 || store.isBusy).accessibilityLabel("戻る")
-                    Button { query = ""; store.goForward() } label: { Image(systemName: "chevron.right").frame(width: 28, height: 36).contentShape(Rectangle()) }
+                    Button { dragMove = nil; query = ""; store.goForward() } label: { Image(systemName: "chevron.right").frame(width: 28, height: 36).contentShape(Rectangle()) }
                         .disabled(store.forwardPaths.isEmpty || store.isBusy).accessibilityLabel("進む")
                     Menu {
                         ForEach(Array(store.path.enumerated()), id: \.offset) { index, url in
-                            Button(url.lastPathComponent) { query = ""; store.goToAncestor(index) }
+                            Button(url.lastPathComponent) { dragMove = nil; query = ""; store.goToAncestor(index) }
                         }
                         Button("ルートフォルダ変更", action: chooseRoot)
                     } label: {
@@ -256,6 +273,9 @@ struct BrowserScreen: View {
                 if isBrowse { Button(selecting ? "取消" : "選択") { selecting.toggle(); selected.removeAll() }.disabled(store.isBusy) }
                 moreMenu
             }.padding(.horizontal, 12)
+            if isBrowse && store.rootName != nil && query.isEmpty {
+                dragBreadcrumbs
+            }
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField(isHistory ? "閲覧履歴を検索" : isFavorites ? "お気に入りを検索" : "検索", text: $query)
@@ -335,7 +355,15 @@ struct BrowserScreen: View {
                 HStack {
                     Button("全選択") { selected = Set(items.map { $0.id }) }
                     Spacer()
-                    Button("\(selected.count)件を移動") { management = ManagementRequest(items: items.filter { selected.contains($0.id) }.map { $0.entry }, rename: false) }.disabled(selected.isEmpty || store.isBusy)
+                    Button("\(selected.count)件を移動") {
+                        let chosen = items.filter { selected.contains($0.id) }.map { $0.entry }
+                        beginMove(chosen)
+                    }.disabled(selected.isEmpty || store.isBusy)
+                    Button(role: .destructive) {
+                        deleteRequest = DeleteRequest(items: items.filter { selected.contains($0.id) }.map { $0.entry })
+                    } label: { Image(systemName: "trash") }
+                    .disabled(selected.isEmpty || store.isBusy)
+                    .accessibilityLabel("選択項目を削除")
                 }.padding(.horizontal, 14)
             }
             GeometryReader { geometry in
@@ -366,7 +394,24 @@ struct BrowserScreen: View {
                 .onChange(of: scrollResetKey) { _ in resetPosition() }
                 .task(id: restoreToken) { await restorePosition(proxy, items: items) }
                 .onPreferenceChange(RowOffsetKey.self) { anchor in recordPosition(anchor) }
+                .overlay(alignment: .top) {
+                    if isBrowse && dragMove != nil { dragScrollEdge(proxy, items: items, down: false) }
+                }
+                .overlay(alignment: .bottom) {
+                    if isBrowse && dragMove != nil { dragScrollEdge(proxy, items: items, down: true) }
+                }
         }
+    }
+
+    private func dragScrollEdge(_ proxy: ScrollViewProxy, items: [BrowserRow], down: Bool) -> some View {
+        BrowserDragScrollEdge(down: down, scroll: {
+            guard !store.isBusy, !items.isEmpty else { return }
+            let index = items.firstIndex { $0.id.absoluteString == cachedRows.visibleAnchor } ?? 0
+            let step = config.layout == .cover ? max(3, config.columns) : 1
+            let next = min(items.count - 1, max(0, index + (down ? step : -step)))
+            withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(items[next].id.absoluteString, anchor: .top) }
+        })
+        .frame(height: 14)
     }
 
     private func scrollBody(_ items: [BrowserRow], width: CGFloat) -> some View {
@@ -429,6 +474,7 @@ struct BrowserScreen: View {
     }
 
     private func recordPosition(_ anchor: RowAnchor?) {
+        cachedRows.visibleAnchor = anchor?.id
         guard isActive, config.scroll, positionReady, anchorContext == contextKey,
               query.isEmpty, !store.isBusy, let anchor else { return }
         ScrollAnchors.shared.record(anchor.id, for: contextKey)
@@ -447,9 +493,20 @@ struct BrowserScreen: View {
     private func cell(_ row: BrowserRow, grid: Bool, availableWidth: CGFloat) -> some View {
         let missing = row.favorite.map { store.missingFavorites.contains($0.id) } ?? false
         let favorite = row.favorite ?? store.favorite(for: row.entry)
-        return BrowserCell(store: store, row: row, config: config, grid: grid, isHistory: isHistory,
+        return decoratedCell(row, grid: grid, availableWidth: availableWidth, missing: missing, favorite: favorite)
+            .id(row.id.absoluteString)
+            .background { anchorMarker(row) }
+    }
+
+    @ViewBuilder
+    private func decoratedCell(_ row: BrowserRow, grid: Bool, availableWidth: CGFloat, missing: Bool, favorite: FavoriteRecord?) -> some View {
+        let content = BrowserCell(store: store, row: row, config: config, grid: grid, isHistory: isHistory,
                            missing: missing, isFavorite: favorite != nil, assetRevision: store.assetRevision,
-                           assetsActive: isActive && !store.isBusy, availableWidth: availableWidth) {
+                           assetsActive: isActive && !store.isBusy, availableWidth: availableWidth,
+                           editing: editing?.id == row.id, renameText: $renameText,
+                           saveName: { commitRename(row.entry) }, cancelName: { editing = nil }) {
+            guard editing == nil else { return }
+            dragMove = nil
             if selecting { if selected.contains(row.id) { selected.remove(row.id) } else { selected.insert(row.id) } }
             else { activateRow(row, missing: missing) }
         }
@@ -458,9 +515,140 @@ struct BrowserScreen: View {
         }
         .disabled(store.isBusy)
         .contentShape(Rectangle())
-        .contextMenu { contextActions(row, missing: missing, favorite: favorite) }
-        .id(row.id.absoluteString)
-        .background { anchorMarker(row) }
+        if editing != nil {
+            content
+        } else if isBrowse && !missing {
+            let draggable = content
+                .contextMenu { contextActions(row, missing: missing, favorite: favorite) }
+                .onDrag { startDrag(row) }
+            if row.entry.isFolder, let target = store.relativePath(for: row.entry) {
+                draggable.modifier(BrowserDropTarget(
+                    enabled: { canDrop(target) },
+                    hover: { guard canDrop(target) else { return }; query = ""; store.navigateDuringDrag(target) },
+                    receive: { finishDrag($0, destination: target) }
+                ))
+            } else { draggable }
+        } else {
+            content.contextMenu { contextActions(row, missing: missing, favorite: favorite) }
+        }
+    }
+
+    private var rootKey: String { store.currentFolderKey.components(separatedBy: "/").first ?? "" }
+
+    // Always keep the path available as a drop destination, not just a menu.
+    private var dragBreadcrumbs: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(Array(store.path.enumerated()), id: \.offset) { index, url in
+                    let target = store.relativePath(for: FolderEntry(url: url, isFolder: true)) ?? ""
+                    if index > 0 { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary) }
+                    Button {
+                        dragMove = nil; store.goToAncestor(index)
+                    } label: {
+                        if index == 0 { Label("ルート", systemImage: "house") }
+                        else { Text(url.lastPathComponent) }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(index == store.path.count - 1 ? Color.primary : Color.accentColor)
+                    .font(.caption)
+                    .padding(.vertical, 6).padding(.horizontal, 4)
+                    .modifier(BrowserDropTarget(
+                        enabled: { canDrop(target) },
+                        hover: index == store.path.count - 1 ? nil : { if canDrop(target) { store.navigateDuringDrag(target) } },
+                        receive: { finishDrag($0, destination: target) }
+                    ))
+                }
+            }
+        }.padding(.horizontal, 12)
+    }
+
+    private func selectedEntries(for row: BrowserRow) -> [FolderEntry] {
+        if selecting && selected.contains(row.id) {
+            return rows.filter { selected.contains($0.id) }.map { $0.entry }
+        }
+        return [row.entry]
+    }
+
+    private func startDrag(_ row: BrowserRow) -> NSItemProvider {
+        guard !store.isBusy, editing == nil else { return NSItemProvider() }
+        let items = selectedEntries(for: row)
+        let move = BrowserMoveDrag(items: items, sourceFolder: store.currentRelativeFolder, rootKey: rootKey)
+        preserveAnchor(excluding: items)
+        dragMove = move
+        return move.provider()
+    }
+
+    private func canDrop(_ destination: String) -> Bool {
+        guard isActive, !store.isBusy, let move = dragMove, move.rootKey == rootKey,
+              store.canMove(move.items, to: destination) else { return false }
+        return true
+    }
+
+    private func finishDrag(_ token: String, destination: String) {
+        guard let move = dragMove, move.token == token, canDrop(destination) else { return }
+        dragMove = nil
+        Task {
+            do {
+                try await store.manageMove(move.items, destination: destination, returnTo: move.sourceFolder)
+                selecting = false; selected.removeAll()
+            } catch { store.errorMessage = error.localizedDescription }
+            managementRevision = UUID()
+        }
+    }
+
+    private func preserveAnchor(excluding items: [FolderEntry]) {
+        guard config.scroll, query.isEmpty,
+              let current = ScrollAnchors.shared.anchor(for: contextKey) else { return }
+        let all = rows
+        let excluded = Set(items.map { $0.id })
+        guard let index = all.firstIndex(where: { $0.id.absoluteString == current }), excluded.contains(all[index].id) else { return }
+        let next = all.dropFirst(index).first { !excluded.contains($0.id) }
+            ?? all.prefix(index).last { !excluded.contains($0.id) }
+        if let next { ScrollAnchors.shared.record(next.id.absoluteString, for: contextKey) }
+    }
+
+    private func beginMove(_ items: [FolderEntry]) {
+        guard !items.isEmpty else { return }
+        preserveAnchor(excluding: items)
+        dragMove = nil
+        management = ManagementRequest(items: items)
+    }
+
+    private func beginRename(_ item: FolderEntry) {
+        dragMove = nil
+        renameText = item.isFolder ? item.name : (item.name as NSString).deletingPathExtension
+        editing = item
+    }
+
+    private func commitRename(_ item: FolderEntry) {
+        guard editing?.id == item.id, !store.isBusy,
+              !renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let name = renameText
+        preserveAnchor(excluding: [item])
+        editing = nil
+        Task {
+            do { try await store.manageRename(item, name: name) }
+            catch { store.errorMessage = error.localizedDescription }
+            managementRevision = UUID()
+        }
+    }
+
+    private func deleteMessage(_ items: [FolderEntry]) -> String {
+        let names = items.prefix(3).map { $0.name }.joined(separator: "、")
+        let more = items.count > 3 ? " ほか" : ""
+        return names + more + "\nファイル・フォルダ本体（配下のすべてのファイルを含む）と閲覧情報を削除します。アプリから復元はできません。"
+    }
+
+    private func performDelete(_ items: [FolderEntry]) {
+        deleteRequest = nil
+        preserveAnchor(excluding: items)
+        Task {
+            do {
+                try await store.manageDelete(items)
+                selecting = false; selected.removeAll()
+            } catch { store.errorMessage = error.localizedDescription }
+            managementRevision = UUID()
+        }
     }
 
     private func activateRow(_ row: BrowserRow, missing: Bool) {
@@ -482,8 +670,12 @@ struct BrowserScreen: View {
     private func contextActions(_ row: BrowserRow, missing: Bool, favorite: FavoriteRecord?) -> some View {
         if !missing && (!isFavorites || !store.favoritesBusy) {
             if isBrowse && !selecting {
-                Button("移動") { management = ManagementRequest(items: [row.entry], rename: false) }
-                Button("名称変更") { management = ManagementRequest(items: [row.entry], rename: true) }
+                Button { beginMove([row.entry]) } label: { Label("移動", systemImage: "folder") }
+                Button { beginRename(row.entry) } label: { Label("名称変更", systemImage: "pencil") }
+                Button {
+                    UIPasteboard.general.string = row.entry.isFolder ? row.entry.name : (row.entry.name as NSString).deletingPathExtension
+                } label: { Label(row.entry.isFolder ? "フォルダ名をコピー" : "ファイル名をコピー", systemImage: "doc.on.doc") }
+                Button(role: .destructive) { deleteRequest = DeleteRequest(items: [row.entry]) } label: { Label("削除", systemImage: "trash") }
             }
             if row.entry.isFolder {
                 folderActions(row)
@@ -520,7 +712,7 @@ struct BrowserScreen: View {
 
     @ViewBuilder
     private func anchorMarker(_ row: BrowserRow) -> some View {
-        if isActive && config.scroll && query.isEmpty {
+        if isActive && (config.scroll || isBrowse) && query.isEmpty {
             GeometryReader { geometry in
                 let y = geometry.frame(in: .named("browserScroll")).minY
                 let anchor: RowAnchor? = y >= -12 ? RowAnchor(id: row.id.absoluteString, y: y) : nil
@@ -544,6 +736,10 @@ private struct BrowserCell: View {
     let assetRevision: UUID
     let assetsActive: Bool
     let availableWidth: CGFloat
+    let editing: Bool
+    @Binding var renameText: String
+    let saveName: () -> Void
+    let cancelName: () -> Void
     let open: () -> Void
     @State private var image: UIImage?
     @State private var count: Int?
@@ -694,7 +890,16 @@ private struct BrowserCell: View {
         return actualWidth > max(0, space - 14)
     }
 
+    @ViewBuilder
     private var titleLine: some View {
+        if editing {
+            InlineRenameEditor(name: $renameText, save: saveName, cancel: cancelName)
+        } else {
+            normalTitleLine
+        }
+    }
+
+    private var normalTitleLine: some View {
         HStack(spacing: 2) {
             Button(action: open) {
                 Text(title).font(.system(size: grid ? max(10, size - 4) : size))
@@ -816,3 +1021,4 @@ private struct BrowserCell: View {
         .lineLimit(1)
     }
 }
+

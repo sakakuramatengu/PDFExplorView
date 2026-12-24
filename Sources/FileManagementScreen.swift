@@ -3,7 +3,6 @@ import SwiftUI
 struct ManagementRequest: Identifiable {
     let id = UUID()
     let items: [FolderEntry]
-    let rename: Bool
 }
 
 @MainActor
@@ -17,40 +16,52 @@ struct FileManagementScreen: View {
     @State private var name = ""
     @State private var newFolder = false
     @State private var working = false
+    @State private var loading = true
     @State private var error: String?
     @State private var revision = UUID()
+    @State private var initialized = false
+    private var taskKey: String { relative + "|" + revision.uuidString }
     var body: some View {
         NavigationStack {
             List {
-                if request.rename {
-                    TextField("新しい名称", text: $name)
-                } else {
-                    Text(relative.isEmpty ? (store.rootName ?? "ルート") : relative)
+                Section {
+                    breadcrumbs
                     if !relative.isEmpty {
-                        Button("上のフォルダへ") { relative = relative.components(separatedBy: "/").dropLast().joined(separator: "/") }
+                        Button { navigate(relative.components(separatedBy: "/").dropLast().joined(separator: "/")) } label: {
+                            Label("上のフォルダへ", systemImage: "arrow.up")
+                        }
                     }
+                    if loading { ProgressView() }
                     ForEach(folders) { folder in
-                        Button { relative = store.relativePath(for: folder) ?? relative } label: {
+                        Button { if let target = store.relativePath(for: folder) { navigate(target) } } label: {
                             Label(folder.name, systemImage: "folder")
-                        }.disabled(request.items.contains { $0.isFolder && $0.url == folder.url })
+                        }.disabled(!store.canMove(request.items, to: store.relativePath(for: folder) ?? ""))
                     }
-                    Button("新規フォルダ作成") { name = ""; newFolder = true }
-                }
-                if working { ProgressView() }
-                Button(request.rename ? "名称変更" : "ここに移動") { execute() }.disabled(working || (request.rename && name.isEmpty))
+                    Button { name = ""; newFolder = true } label: {
+                        Label("新規フォルダ作成", systemImage: "folder.badge.plus")
+                    }.disabled(loading)
+                } header: { Text("移動先") }
+                if !store.recentMoveDestinations.isEmpty { recentSection }
             }
             .disabled(working)
-            .navigationTitle(request.rename ? "名称変更" : "移動先を選択")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() }.disabled(working) } }
-            .task(id: relative + revision.uuidString) {
-                guard !request.rename else { return }
-                do { folders = try await store.managementFolders(relative) }
-                catch { self.error = error.localizedDescription }
-            }
-            .onAppear {
-                if request.rename, let item = request.items.first {
-                    name = item.isFolder ? item.name : (item.name as NSString).deletingPathExtension
+            .safeAreaInset(edge: .bottom) {
+                Button { execute() } label: {
+                    if working { ProgressView().frame(maxWidth: .infinity) }
+                    else { Text("ここに\(request.items.count)件を移動").frame(maxWidth: .infinity) }
                 }
+                .buttonStyle(.borderedProminent)
+                .disabled(working || loading || !store.canMove(request.items, to: relative))
+                .padding().background(.regularMaterial)
+            }
+            .navigationTitle("移動先を選択")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() }.disabled(working) } }
+            .task(id: taskKey) { await load() }
+            .onAppear {
+                guard !initialized else { return }
+                initialized = true
+                let previous = store.recentMoveDestinations.first ?? store.currentRelativeFolder
+                navigate(store.canMove(request.items, to: previous) ? previous : "")
             }
             .alert("新規フォルダ", isPresented: $newFolder) {
                 TextField("フォルダ名", text: $name)
@@ -68,19 +79,71 @@ struct FileManagementScreen: View {
                 Button("閉じる") { error = nil }
             } message: { Text(error ?? "") }
         }
+        .interactiveDismissDisabled(working)
     }
+
+    private var breadcrumbs: some View {
+        let parts = relative.isEmpty ? [] : relative.components(separatedBy: "/")
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                Button { navigate("") } label: { Label(store.rootName ?? "ルート", systemImage: "house") }
+                    .buttonStyle(.borderless)
+                ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                    Button(part) { navigate(parts.prefix(index + 1).joined(separator: "/")) }
+                        .buttonStyle(.borderless)
+                }
+            }.padding(.vertical, 3)
+        }
+    }
+
+    private var recentSection: some View {
+        Section("最近の移動先") {
+            ForEach(store.recentMoveDestinations, id: \.self) { target in
+                Button { navigate(target) } label: {
+                    Label(target.isEmpty ? (store.rootName ?? "ルート") : target.replacingOccurrences(of: "/", with: " / "), systemImage: "clock")
+                        .lineLimit(2)
+                }.disabled(!store.canMove(request.items, to: target))
+            }
+        }
+    }
+
+    private func navigate(_ target: String) {
+        guard !working, store.canMove(request.items, to: target) else { return }
+        if target != relative {
+            folders = []
+            loading = true
+            relative = target
+        }
+    }
+
+    private func load() async {
+        let target = relative
+        loading = true
+        do {
+            let next = try await store.managementFolders(target)
+            guard !Task.isCancelled, relative == target else { return }
+            folders = next
+            loading = false
+        } catch {
+            guard !Task.isCancelled, relative == target else { return }
+            folders = []
+            if !target.isEmpty {
+                // A previous destination may have been renamed/deleted externally.
+                navigate("")
+            } else {
+                loading = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
     private func execute() {
         working = true
         Task {
             defer { working = false }
             do {
-                if request.rename, let item = request.items.first, let old = store.relativePath(for: item) {
-                    let parent = old.components(separatedBy: "/").dropLast().joined(separator: "/")
-                    let target = item.isFolder ? name : name + "." + item.url.pathExtension
-                    try await store.manageMove(request.items, destination: parent, rename: target)
-                } else {
-                    try await store.manageMove(request.items, destination: relative)
-                }
+                try await store.manageMove(request.items, destination: relative)
                 completed()
                 dismiss()
             } catch { self.error = error.localizedDescription }

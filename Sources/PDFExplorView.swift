@@ -75,7 +75,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showPicker) {
-            FolderPicker { url in
+            RootSelectionScreen { url in
                 showPicker = false
                 if let url {
                     browseQuery = ""
@@ -100,6 +100,48 @@ struct ContentView: View {
 
 }
 
+@MainActor
+struct RootSelectionScreen: View {
+    let onResult: (URL?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var showDocumentPicker = false
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button { showDocumentPicker = true } label: {
+                        Label("iPhone・ファイルから選ぶ", systemImage: "folder")
+                    }
+                }
+                Section("ネットワーク共有（NAS・PC）") {
+                    Text("同じWi-Fiに接続し、iPhone標準の「ファイル」でNASまたはPCの共有フォルダに接続してください。専用サーバーアプリは不要です。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("1. 「ファイル」アプリ → ブラウズ → その他 → サーバへ接続")
+                        Text("2. SMBアドレス（例：smb://192.168.1.10）を入力")
+                        Text("3. 必要に応じてユーザー名とパスワードを入力")
+                        Text("4. BookExViewへ戻り、接続先の共有フォルダを選択")
+                    }.font(.subheadline)
+                    Button { showDocumentPicker = true } label: {
+                        Label("接続済みの共有フォルダを選ぶ", systemImage: "externaldrive.connected.to.line.below")
+                    }
+                    Text("共有フォルダの選択や書き込みはiOSと接続先の権限に依存します。選択できない場合は「ファイル」で接続を確認してください。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("ルートフォルダ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } } }
+            .sheet(isPresented: $showDocumentPicker) {
+                FolderPicker { url in
+                    showDocumentPicker = false
+                    if let url { onResult(url) }
+                }
+            }
+        }
+    }
+}
+
 struct FolderPicker: UIViewControllerRepresentable {
     let onResult: (URL?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(onResult: onResult) }
@@ -119,3 +161,4 @@ struct FolderPicker: UIViewControllerRepresentable {
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onResult(nil) }
     }
 }
+
