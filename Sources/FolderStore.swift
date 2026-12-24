@@ -319,6 +319,112 @@ final class FolderStore: ObservableObject {
         }
     }
 
+    func managementFolders(_ relative: String) async throws -> [FolderEntry] {
+        guard let access = root else { throw FolderError.invalidPath }
+        return try await withCheckedThrowingContinuation { continuation in
+            io.async {
+                continuation.resume(with: Result {
+                    let url = try LibraryFiles.checkedURL(relative, root: access.url, folder: true)
+                    return try FileReader.entries(at: url).filter { $0.isFolder }
+                })
+            }
+        }
+    }
+
+    private func validName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0") && !name.hasPrefix(".")
+    }
+
+    func createManagementFolder(parent: String, name: String) async throws {
+        guard validName(name), let access = root, !isBusy else { throw FolderError.invalidPath }
+        isBusy = true
+        defer { isBusy = false }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            io.async {
+                continuation.resume(with: Result {
+                    let folder = try LibraryFiles.checkedURL(parent, root: access.url, folder: true)
+                    let target = folder.appendingPathComponent(name, isDirectory: true)
+                    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+                })
+            }
+        }
+    }
+
+    func manageMove(_ items: [FolderEntry], destination: String, rename: String? = nil) async throws {
+        guard !isBusy, reader == nil, let access = root, !items.isEmpty,
+              rename == nil || (items.count == 1 && validName(rename!)) else { throw FolderError.invalidPath }
+        let sources = items.compactMap { entry in relativePath(for: entry).map { ($0, entry.isFolder, entry.name) } }
+        guard sources.count == items.count, sources.allSatisfy({ !$0.0.isEmpty }) else { throw FolderError.invalidPath }
+        isBusy = true
+        let outcome: ([(String, String, Bool)], String?) = await withCheckedContinuation { continuation in
+            io.async {
+                var moved: [(String, String, Bool)] = []
+                do {
+                    let parent = try LibraryFiles.checkedURL(destination, root: access.url, folder: true)
+                    var plans: [(URL, URL, String, String, Bool)] = []
+                    var targets = Set<String>()
+                    for (old, folder, name) in sources {
+                        let newName = rename ?? name
+                        let new = destination.isEmpty ? newName : destination + "/" + newName
+                        if old == new { continue }
+                        guard !folder || !new.hasPrefix(old + "/"),
+                              !sources.contains(where: { $0.0 != old && old.hasPrefix($0.0 + "/") }),
+                              targets.insert(new.lowercased()).inserted else { throw FolderError.invalidPath }
+                        let source = try LibraryFiles.checkedURL(old, root: access.url, folder: folder)
+                        let target = parent.appendingPathComponent(newName, isDirectory: folder)
+                        guard !FileManager.default.fileExists(atPath: target.path) else {
+                            throw NSError(domain: "BookExView", code: 1, userInfo: [NSLocalizedDescriptionKey: "同名の項目があります: " + newName])
+                        }
+                        plans.append((source, target, old, new, folder))
+                    }
+                    for (source, target, old, new, folder) in plans {
+                        var coordinationError: NSError?
+                        var moveError: Error?
+                        let coordinator = NSFileCoordinator(filePresenter: nil)
+                        coordinator.coordinate(writingItemAt: source, options: .forMoving, writingItemAt: target, options: [], error: &coordinationError) { from, to in
+                            do { try FileManager.default.moveItem(at: from, to: to) }
+                            catch { moveError = error }
+                        }
+                        if let moveError { throw moveError }
+                        if let coordinationError { throw coordinationError }
+                        moved.append((old, new, folder))
+                    }
+                    continuation.resume(returning: (moved, nil))
+                } catch { continuation.resume(returning: (moved, error.localizedDescription)) }
+            }
+        }
+        var history = readingHistory
+        for (old, new, folder) in outcome.0 {
+            history.relocate(from: old, to: new, folder: folder)
+            func mapped(_ value: String) -> String {
+                if value == old { return new }
+                if folder && value.hasPrefix(old + "/") { return new + String(value.dropFirst(old.count)) }
+                return value
+            }
+            if var favorites = history.favorites {
+                for i in favorites.indices { favorites[i].relativePath = mapped(favorites[i].relativePath) }
+                history.favorites = favorites
+            }
+            if var tracked = history.trackedFiles {
+                for i in tracked.indices { tracked[i].relativePath = mapped(tracked[i].relativePath) }
+                history.trackedFiles = tracked
+            }
+        }
+        readingHistory = history
+        saveHistory()
+        isBusy = false
+        BrowserAssets.clear()
+        assetRevision = UUID()
+        forwardPaths.removeAll()
+        let saved = history.lastFolder ?? []
+        if let target = pathForFolder(saved) { load(target, recoverAncestor: true) }
+        if inventory != nil { refreshInventory() }
+        if let error = outcome.1 {
+            throw NSError(domain: "BookExView", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(outcome.0.count)件移動済み。残りは未移動。\n" + error])
+        }
+        actionMessage = "\(outcome.0.count)件の変更が完了しました。"
+    }
+
     func showParent(of entry: FolderEntry) {
         guard let parts = relativeComponents(for: entry.url), !parts.isEmpty,
               let newPath = pathForFolder(Array(parts.dropLast())) else { return }

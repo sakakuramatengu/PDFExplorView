@@ -49,6 +49,9 @@ struct BrowserScreen: View {
     let openLocation: (ReadingRecord) -> Void
     let openFolder: (FolderEntry, Bool) -> Void
     @State private var batch: BatchMark?
+    @State private var selecting = false
+    @State private var selected: Set<URL> = []
+    @State private var management: ManagementRequest?
     @State private var statsEntry: FolderEntry?
     @AppStorage("pdfexplorview.favoriteSort.v1") private var favoriteSort = "added"
     private var isBrowse: Bool { !isHistory && !isFavorites }
@@ -167,6 +170,9 @@ struct BrowserScreen: View {
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { showListSettings = false } } }
                 }
             }
+            .sheet(item: $management) { request in
+                FileManagementScreen(store: store, request: request) { selecting = false; selected.removeAll(); query = "" }
+            }
             .sheet(item: $statsEntry) { entry in
                 NavigationStack {
                     ReadingStatsScreen(store: store, initialFolder: entry, openFolder: { folder in
@@ -177,6 +183,7 @@ struct BrowserScreen: View {
                 }
             }
             .alert(item: $batch) { request in batchAlert(request) }
+            .onChange(of: store.currentFolderKey) { _ in selecting = false; selected.removeAll() }
             .onDisappear { ScrollAnchors.shared.flush() }
             .onChange(of: isActive) { active in
                 if active { resetPosition() } else { ScrollAnchors.shared.flush() }
@@ -246,6 +253,7 @@ struct BrowserScreen: View {
                 Button { settings.values.layout = config.layout == .list ? .cover : .list } label: {
                     Image(systemName: config.layout == .list ? "square.grid.2x2" : "list.bullet").font(.body).frame(width: 34, height: 36).contentShape(Rectangle())
                 }.accessibilityLabel("表示切替")
+                if isBrowse { Button(selecting ? "取消" : "選択") { selecting.toggle(); selected.removeAll() }.disabled(store.isBusy) }
                 moreMenu
             }.padding(.horizontal, 12)
             HStack(spacing: 8) {
@@ -323,6 +331,13 @@ struct BrowserScreen: View {
         let items: [BrowserRow] = rows
         return VStack(spacing: 0) {
             listSummary(items)
+            if selecting {
+                HStack {
+                    Button("全選択") { selected = Set(items.map { $0.id }) }
+                    Spacer()
+                    Button("\(selected.count)件を移動") { management = ManagementRequest(items: items.filter { selected.contains($0.id) }.map { $0.entry }, rename: false) }.disabled(selected.isEmpty || store.isBusy)
+                }.padding(.horizontal, 14)
+            }
             GeometryReader { geometry in
                 scrollArea(items, width: geometry.size.width)
             }
@@ -435,7 +450,11 @@ struct BrowserScreen: View {
         return BrowserCell(store: store, row: row, config: config, grid: grid, isHistory: isHistory,
                            missing: missing, isFavorite: favorite != nil, assetRevision: store.assetRevision,
                            assetsActive: isActive && !store.isBusy, availableWidth: availableWidth) {
-            activateRow(row, missing: missing)
+            if selecting { if selected.contains(row.id) { selected.remove(row.id) } else { selected.insert(row.id) } }
+            else { activateRow(row, missing: missing) }
+        }
+        .overlay(alignment: .topTrailing) {
+            if selecting { Image(systemName: selected.contains(row.id) ? "checkmark.circle.fill" : "circle").foregroundStyle(Color.accentColor).padding(5).allowsHitTesting(false) }
         }
         .disabled(store.isBusy)
         .contentShape(Rectangle())
@@ -462,6 +481,10 @@ struct BrowserScreen: View {
     @ViewBuilder
     private func contextActions(_ row: BrowserRow, missing: Bool, favorite: FavoriteRecord?) -> some View {
         if !missing && (!isFavorites || !store.favoritesBusy) {
+            if isBrowse && !selecting {
+                Button("移動") { management = ManagementRequest(items: [row.entry], rename: false) }
+                Button("名称変更") { management = ManagementRequest(items: [row.entry], rename: true) }
+            }
             if row.entry.isFolder {
                 folderActions(row)
             } else {
