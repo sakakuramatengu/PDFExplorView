@@ -222,6 +222,50 @@ final class FolderStore: ObservableObject {
         toggleFavorite(FolderEntry(url: parent.appendingPathComponent(name), isFolder: false))
     }
 
+    private var trackingBusy = false
+    func refreshTracking() {
+        guard !trackingBusy, !isBusy, reader == nil, let access = root, let identity = rootIdentity else { return }
+        trackingBusy = true
+        isBusy = true
+        let history = readingHistory
+        let old = history.trackedFiles ?? []
+        favoriteIO.async {
+            var tracked = old
+            let known = Set(old.map { $0.relativePath })
+            for relative in history.records.keys where !known.contains(relative) {
+                if let item = try? LibraryFiles.register(relative, root: access.url, folder: false, hashContent: false) {
+                    tracked.append(item)
+                }
+            }
+            let direct = LibraryFiles.resolve(tracked, root: access.url, inventory: nil)
+            let missing = direct.filter { $0.found == nil }.map { $0.original }
+            let recovered = !missing.isEmpty ? (try? LibraryFiles.scan(access.url)).map { LibraryFiles.resolve(missing, root: access.url, inventory: $0) } ?? [] : []
+            let lookup = Dictionary(uniqueKeysWithValues: recovered.map { ($0.original.id, $0) })
+            let resolved = direct.map { lookup[$0.original.id] ?? $0 }
+            DispatchQueue.main.async {
+                guard self.rootIdentity == identity, self.root === access else { return }
+                self.trackingBusy = false
+                self.isBusy = false
+                var next = self.readingHistory
+                var items: [FavoriteRecord] = []
+                for result in resolved {
+                    if let found = result.found, found.relativePath != result.original.relativePath {
+                        guard next.records[found.relativePath] == nil else { items.append(result.original); continue }
+                        next.relocate(from: result.original.relativePath, to: found.relativePath, folder: false)
+                        if let index = next.favorites?.firstIndex(where: { !$0.isFolder && $0.relativePath == result.original.relativePath }) {
+                            next.favorites?[index].relativePath = found.relativePath
+                        }
+                        items.append(found)
+                    } else { items.append(result.found ?? result.original) }
+                }
+                next.trackedFiles = items
+                self.readingHistory = next
+                self.saveHistory()
+                self.refreshFavorites(force: true)
+            }
+        }
+    }
+
     func refreshFavorites(force: Bool = false) {
         guard force || Date().timeIntervalSince(lastFavoriteRefresh) >= 20 else { return }
         guard !favoritesBusy, reader == nil, let access = root, let identity = rootIdentity, !favorites.isEmpty else { return }
@@ -302,6 +346,7 @@ final class FolderStore: ObservableObject {
                     var history = self.readingHistory
                     for path in paths { history.markStatusOnly(path, status: state) }
                     self.readingHistory = history
+                    self.refreshTracking()
                     self.saveHistory { saved in
                         if saved {
                             self.actionMessage = "\(paths.count)冊を\(state.title)にしました。"
@@ -536,6 +581,7 @@ final class FolderStore: ObservableObject {
         guard !isBusy, reader == nil, rootIdentity != nil, RelativePDFPath.components(relativePath) != nil else { return }
         readingHistory.mark(relativePath, status: state)
         saveHistory()
+        refreshTracking()
     }
 
     func updatePage(readerID: UUID, pageIndex: Int) {
@@ -648,6 +694,7 @@ final class FolderStore: ObservableObject {
                     load(savedPath, recoverAncestor: true)
                 } else {
                     persistFolder()
+                    refreshTracking()
                 }
             }
         case .failure(let error):
@@ -726,6 +773,7 @@ final class FolderStore: ObservableObject {
                     self.path = valid
                     self.entries = listed
                     self.persistFolder()
+                    self.refreshTracking()
                     if recoverAncestor && valid.count != newPath.count {
                         self.status = "前回のフォルダが見つからないため上位フォルダを表示しました"
                     }
@@ -778,7 +826,7 @@ final class FolderStore: ObservableObject {
         isBusy = true
         io.async {
             let result = Result {
-                try withExtendedLifetime(access) { () throws -> (PDFDocument, [FolderEntry]?) in
+                try withExtendedLifetime(access) { () throws -> (PDFDocument, [FolderEntry]?, FavoriteRecord?) in
                     // Reject symlinks in any component of saved paths.
                     if let newPath {
                         for folder in newPath.dropFirst() {
@@ -797,13 +845,16 @@ final class FolderStore: ObservableObject {
                         listed = nil
                     }
                     let document = try FileReader.pdf(at: url)
-                    return (document, listed)
+                    return (document, listed, try? LibraryFiles.register(relativePath, root: access.url, folder: false, hashContent: false))
                 }
             }
             DispatchQueue.main.async {
                 self.isBusy = false
                 switch result {
-                case .success(let (document, listed)):
+                case .success(let (document, listed, tracked)):
+                    if let tracked, !(self.readingHistory.trackedFiles ?? []).contains(where: { $0.relativePath == relativePath }) {
+                        self.readingHistory.trackedFiles = (self.readingHistory.trackedFiles ?? []) + [tracked]
+                    }
                     if let newPath, let listed {
                         self.path = newPath
                         self.entries = listed

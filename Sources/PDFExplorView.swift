@@ -68,7 +68,7 @@ struct ContentView: View {
             if phase == .active {
                 // Refresh when returning to favorites; otherwise allow the
                 // UI to resume without forcing an expensive relocation scan.
-                if selectedTab == "favorite" { store.refreshFavorites(force: true) }
+                store.refreshTracking()
             } else {
                 ScrollAnchors.shared.flush()
                 store.flushHistoryForBackground()

@@ -34,6 +34,7 @@ struct RootReadingHistory: Codable {
     // Relative folder components; optional for migration from older releases.
     var lastFolder: [String]?
     var favorites: [FavoriteRecord]?
+    var trackedFiles: [FavoriteRecord]?
     var readerWasOpen: Bool?
     var resumePath: String? { readerWasOpen == true ? lastOpened : nil }
 

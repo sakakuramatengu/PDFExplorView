@@ -126,6 +126,11 @@ enum LibraryFiles {
     }
 
     static func resourceID(_ url: URL) -> String? {
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let device = attrs[.systemNumber] as? NSNumber,
+           let inode = attrs[.systemFileNumber] as? NSNumber {
+            return "fs:" + device.stringValue + "/" + inode.stringValue
+        }
         guard let info = try? url.resourceValues(forKeys: keys),
               let file = identity(info.fileResourceIdentifier), let volume = identity(info.volumeIdentifier) else { return nil }
         return volume + "/" + file
@@ -141,13 +146,13 @@ enum LibraryFiles {
         }
     }
 
-    static func register(_ relative: String, root: URL, folder: Bool) throws -> FavoriteRecord {
+    static func register(_ relative: String, root: URL, folder: Bool, hashContent: Bool = true) throws -> FavoriteRecord {
         let url = try checkedURL(relative, root: root, folder: folder)
         let info = try url.resourceValues(forKeys: keys)
         return FavoriteRecord(id: UUID(), relativePath: relative, isFolder: folder, addedAt: Date(),
             bookmark: try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil),
             resourceID: resourceID(url), byteSize: folder ? nil : info.fileSize,
-            digest: folder ? nil : (try? sha256(url)))
+            digest: folder || !hashContent ? nil : (try? sha256(url)))
     }
 
     private static func relocated(_ favorite: FavoriteRecord, url: URL, relative: String) -> FavoriteRecord {
@@ -167,6 +172,7 @@ enum LibraryFiles {
                 guard let rel = relative(url, root: root), let checked = try? checkedURL(rel, root: root, folder: favorite.isFolder) else { return nil }
                 if let expected = favorite.resourceID, let actual = resourceID(checked) {
                     if expected == actual { return checked }
+                    if let info = try? checked.resourceValues(forKeys: keys), let file = identity(info.fileResourceIdentifier), let volume = identity(info.volumeIdentifier), expected == volume + "/" + file { return checked }
                     guard !favorite.isFolder, let digest = favorite.digest, (try? sha256(checked)) == digest else { return nil }
                 } else if !favorite.isFolder, let digest = favorite.digest, moved || !fromBookmark {
                     guard (try? sha256(checked)) == digest else { return nil }
