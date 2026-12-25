@@ -78,6 +78,8 @@ struct SettingsScreen: View {
     @AppStorage("pdfexplorview.restoreLastPDF.v1") private var resume = true
     @AppStorage("pdfexplorview.keepAwake.v1") private var keepAwake = false
     @AppStorage("pdfexplorview.autoRead.v1") private var autoRead = true
+    @State private var passwordCount: Int?
+    @State private var confirmPasswordRemoval = false
     @AppStorage("testCounter") private var counter = 0
     @AppStorage("testToggle") private var enabled = false
 
@@ -161,6 +163,12 @@ struct SettingsScreen: View {
                     LabeledContent("閲覧履歴", value: "\(store.viewedRecords.count)件")
                     Button("表紙・冊数キャッシュを更新") { store.reload() }.disabled(store.isBusy || store.rootName == nil)
                 }
+                Section("パスワード管理") {
+                    LabeledContent("保存済みパスワード", value: passwordCount.map { "\($0)件" } ?? "取得できません")
+                    Button("保存パスワードをすべて削除", role: .destructive) { confirmPasswordRemoval = true }
+                        .disabled(passwordCount == 0 || store.isBusy)
+                    Text("全ルートの保存パスワードが対象です。書籍・閲覧履歴・お気に入りは変更されません。").font(.caption).foregroundStyle(.secondary)
+                }
                 Section("その他") {
                     NavigationLink("動作確認設定") {
                         Form {
@@ -171,6 +179,15 @@ struct SettingsScreen: View {
                         }.navigationTitle("動作確認設定")
                     }
                 }
+            }
+            .onAppear { passwordCount = BookPasswords.accounts()?.count }
+            .confirmationDialog("保存パスワードをすべて削除しますか？", isPresented: $confirmPasswordRemoval, titleVisibility: .visible) {
+                Button("すべて削除", role: .destructive) {
+                    let ok = BookPasswords.removeAll()
+                    passwordCount = BookPasswords.accounts()?.count
+                    if !ok { store.errorMessage = "保存パスワードを削除できませんでした。" }
+                }
+                Button("キャンセル", role: .cancel) {}
             }
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)

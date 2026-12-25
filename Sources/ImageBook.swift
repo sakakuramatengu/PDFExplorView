@@ -52,7 +52,66 @@ enum BookPasswords {
         q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         SecItemAdd(q as CFDictionary, nil)
     }
-    static func remove(_ key: String) { SecItemDelete(query(key) as CFDictionary) }
+    @discardableResult
+    static func remove(_ key: String) -> Bool {
+        let status = SecItemDelete(query(key) as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+    private static var serviceQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "BookExView.archive"]
+    }
+    static func accounts() -> [String]? {
+        var q = serviceQuery
+        q[kSecReturnAttributes as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitAll
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let rows = result as? [[String: Any]] else { return nil }
+        return rows.compactMap { $0[kSecAttrAccount as String] as? String }
+    }
+    static func removeAll() -> Bool {
+        let status = SecItemDelete(serviceQuery as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+    static func removePath(_ key: String, folder: Bool) -> Bool {
+        if !folder { return remove(key) }
+        guard let keys = accounts() else { return false }
+        var ok = true
+        for account in keys where account == key || account.hasPrefix(key + "/") {
+            if !remove(account) { ok = false }
+        }
+        return ok
+    }
+    static func relocate(_ old: String, to new: String, folder: Bool) -> Bool {
+        guard old != new else { return true }
+        let keys: [String]
+        if folder {
+            guard let all = accounts() else { return false }
+            keys = all.filter { $0 == old || $0.hasPrefix(old + "/") }
+        } else { keys = [old] }
+        var ok = true
+        for key in keys {
+            var q = query(key)
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(q as CFDictionary, &result)
+            if status == errSecItemNotFound { continue }
+            guard status == errSecSuccess, let data = result as? Data else { ok = false; continue }
+            let target = new + String(key.dropFirst(old.count))
+            var destination = query(target)
+            destination[kSecValueData as String] = data
+            destination[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            let added = SecItemAdd(destination as CFDictionary, nil)
+            // Never overwrite an unrelated saved credential. Preserve the old
+            // credential if the new account cannot be written.
+            if added == errSecSuccess || (added == errSecDuplicateItem && get(target).map { Data($0.utf8) } == data) {
+                if !remove(key) { ok = false }
+            } else { ok = false }
+        }
+        return ok
+    }
 }
 struct BookPasswordScreen: View {
     let request: BookPasswordRequest

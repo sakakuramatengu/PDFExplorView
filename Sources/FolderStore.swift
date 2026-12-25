@@ -275,6 +275,11 @@ final class FolderStore: ObservableObject {
                 for result in resolved {
                     if let found = result.found, found.relativePath != result.original.relativePath {
                         guard next.records[found.relativePath] == nil else { items.append(result.original); continue }
+                        if let originalID = result.original.resourceID, originalID == found.resourceID {
+                            if !BookPasswords.relocate(identity + "/" + result.original.relativePath, to: identity + "/" + found.relativePath, folder: result.original.isFolder) {
+                                self.errorMessage = "移動した書籍の保存パスワードを引き継げませんでした。"
+                            }
+                        }
                         next.relocate(from: result.original.relativePath, to: found.relativePath, folder: result.original.isFolder)
                         if let index = next.favorites?.firstIndex(where: { !$0.isFolder && $0.relativePath == result.original.relativePath }) {
                             next.favorites?[index].relativePath = found.relativePath
@@ -327,6 +332,11 @@ final class FolderStore: ObservableObject {
                             } else {
                                 next[index] = found
                                 changed = true
+                            }
+                            if let originalID = result.original.resourceID, originalID == found.resourceID, result.original.relativePath != found.relativePath {
+                                if !BookPasswords.relocate(identity + "/" + result.original.relativePath, to: identity + "/" + found.relativePath, folder: found.isFolder) {
+                                    self.errorMessage = "移動した書籍の保存パスワードを引き継げませんでした。"
+                                }
                             }
                             self.readingHistory.relocate(from: result.original.relativePath, to: found.relativePath, folder: found.isFolder)
                         }
@@ -565,7 +575,9 @@ final class FolderStore: ObservableObject {
             }
         }
         var history = readingHistory
+        var passwordOK = true
         for (old, new, folder) in outcome.0 {
+            if let identity = rootIdentity, !BookPasswords.relocate(identity + "/" + old, to: identity + "/" + new, folder: folder) { passwordOK = false }
             history.relocate(from: old, to: new, folder: folder)
             func mapped(_ value: String) -> String {
                 if value == old { return new }
@@ -600,7 +612,7 @@ final class FolderStore: ObservableObject {
         if let error = outcome.1 {
             throw NSError(domain: "BookExView", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(outcome.0.count)件移動済み。残りは未移動。\n" + error])
         }
-        actionMessage = "\(outcome.0.count)件の変更が完了しました。"
+        actionMessage = "\(outcome.0.count)件の変更が完了しました。" + (passwordOK ? "" : "\n保存パスワードの一部を引き継げませんでした。設定から確認してください。")
     }
 
     // Deletion is intentionally explicit and permanent: a provider might not
@@ -639,6 +651,12 @@ final class FolderStore: ObservableObject {
                 } catch { continuation.resume(returning: (deleted, error.localizedDescription)) }
             }
         }
+        var passwordOK = true
+        if let identity = rootIdentity {
+            for (old, folder) in outcome.0 {
+                if !BookPasswords.removePath(identity + "/" + old, folder: folder) { passwordOK = false }
+            }
+        }
         // Remove metadata only for items the filesystem actually deleted.
         func removed(_ path: String) -> Bool {
             outcome.0.contains { old, folder in path == old || (folder && path.hasPrefix(old + "/")) }
@@ -660,7 +678,7 @@ final class FolderStore: ObservableObject {
         if let error = outcome.1 {
             throw NSError(domain: "BookExView", code: 3, userInfo: [NSLocalizedDescriptionKey: "\(outcome.0.count)件削除済み。残りは未削除。\n" + error])
         }
-        actionMessage = "\(outcome.0.count)件を削除しました。"
+        actionMessage = "\(outcome.0.count)件を削除しました。" + (passwordOK ? "" : "\n保存パスワードの一部を削除できませんでした。設定から確認してください。")
     }
 
     func showParent(of entry: FolderEntry) {
