@@ -390,10 +390,51 @@ final class ImageBook: @unchecked Sendable {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { throw BookError.unreadable }
         return UIImage(cgImage: image)
     }
-    private static let queue = DispatchQueue(label: "BookExView.imagePages", qos: .userInitiated)
+    var cacheLease: ReaderCacheLease?
+    private let pageQueue = DispatchQueue(label: "BookExView.imagePages", qos: .userInitiated)
+    private let pageCache: NSCache<NSNumber, UIImage> = {
+        let cache = NSCache<NSNumber, UIImage>()
+        cache.countLimit = 14
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+    private let lifetime = ReaderCacheTicket()
+    func releasePages() {
+        lifetime.cancel()
+        pageCache.removeAllObjects()
+    }
     func load(_ index: Int) async -> Result<UIImage, Error> {
-        await withCheckedContinuation { continuation in
-            Self.queue.async { continuation.resume(returning: Result { try self.image(at: index) }) }
+        let ticket = ReaderCacheTicket()
+        return await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { continuation in
+                pageQueue.async {
+                    continuation.resume(returning: Result {
+                        try ticket.check()
+                        try self.lifetime.check()
+                        let key = NSNumber(value: index)
+                        if let cached = self.pageCache.object(forKey: key) { return cached }
+                        let image = try autoreleasepool { try self.image(at: index) }
+                        try ticket.check()
+                        try self.lifetime.check()
+                        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 16 * 1024 * 1024
+                        self.pageCache.setObject(image, forKey: key, cost: cost)
+                        return image
+                    })
+                }
+            }
+        }, onCancel: { ticket.cancel() })
+    }
+    func prefetch(around index: Int) async {
+        // Only prefetch local cached archives or ordinary local image books.
+        // Direct remote reads must not add speculative network load.
+        guard cacheLease != nil else { return }
+        let ahead = min(10, max(0, UserDefaults.standard.object(forKey: "readerAhead") as? Int ?? 10))
+        guard ahead > 0, index + 1 < count else { return }
+        for i in (index + 1)...min(count - 1, index + ahead) {
+            guard !Task.isCancelled, !lifetime.cancelled else { return }
+            // Submit one page at a time so foreground requests can interleave.
+            _ = await load(i)
+            await Task.yield()
         }
     }
 }
@@ -483,6 +524,12 @@ struct ImageBookCanvas: View {
                                     onPage: onPage, onEnd: { onAdvance(1) }, onToggle: onToggle, onViewed: onViewed)
             }
         }.background(paperBlack ? Color.black : Color.white)
+        .task(id: page) {
+            // Give the visible page a chance to enter the queue first.
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            await book.prefetch(around: page)
+        }
     }
 }
 

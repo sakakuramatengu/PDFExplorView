@@ -165,6 +165,17 @@ struct SettingsScreen: View {
                     LabeledContent("閲覧履歴", value: "\(store.viewedRecords.count)件")
                     Button("表紙・冊数キャッシュを更新") { store.reload() }.disabled(store.isBusy || store.rootName == nil)
                 }
+                Section("閲覧高速化") {
+                    Toggle("NAS書籍の一時キャッシュ", isOn: Binding(get: {
+                        UserDefaults.standard.object(forKey: "readerNASCache") as? Bool ?? true
+                    }, set: { UserDefaults.standard.set($0, forKey: "readerNASCache") }))
+                    Picker("先読みページ数", selection: Binding(get: {
+                        UserDefaults.standard.object(forKey: "readerAhead") as? Int ?? 10
+                    }, set: { UserDefaults.standard.set($0, forKey: "readerAhead") })) {
+                        ForEach([0, 3, 5, 10], id: \.self) { Text("\($0)ページ").tag($0) }
+                    }
+                    Text("軽量表示がONのルートのPDF・圧縮書籍を閲覧中だけ一時保存します。画像キャッシュは最大64MBを目安に自動調整します。終了後は解放し、強制終了時の残存ファイルは次回起動時に削除します。").font(.caption).foregroundStyle(.secondary)
+                }
                 Section("NAS・PC共有の高速化") {
                     Toggle("選択中ルートの軽量表示", isOn: Binding(get: { store.lightweightNAS }, set: { store.setLightweightNAS($0) }))
                         .disabled(store.rootIdentity == nil || store.isBusy)

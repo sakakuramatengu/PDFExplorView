@@ -60,6 +60,7 @@ struct ReaderItem: Identifiable {
     var pageCount: Int { document?.pageCount ?? imageBook?.count ?? 0 }
     // Scope remains retained by the reader, even if the store releases its root.
     let access: FolderAccess
+    var cacheLease: ReaderCacheLease? = nil
 }
 
 enum FileReader {
@@ -1008,6 +1009,7 @@ final class FolderStore: ObservableObject {
     private let rootRegistryKey = "pdfexplorview.rootRegistry.v1"
 
     init() {
+        ReaderCacheLease.sweepAtLaunch()
         let defaults = UserDefaults.standard
         if let data = defaults.data(forKey: registeredRootsKey),
            let saved = try? JSONDecoder().decode([RegisteredRoot].self, from: data) {
@@ -1134,6 +1136,7 @@ final class FolderStore: ObservableObject {
         // the user is now on the list before removing the reader view.
         readingHistory.closedReader()
         saveHistory()
+        reader?.imageBook?.releasePages()
         reader = nil
     }
 
@@ -1150,7 +1153,8 @@ final class FolderStore: ObservableObject {
     @Published private(set) var readRequest: UUID?
     var canCancelRead: Bool { readRequest != nil }
 
-    private func beginRead(_ message: String, group: String? = nil) -> UUID? {
+    private var cacheTicket: ReaderCacheTicket?
+    private func beginRead(_ message: String, group: String? = nil, timeout: Double = 15) -> UUID? {
         guard !isBusy else { return nil }
         let key = group ?? rootIdentity ?? "initial"
         guard pendingReads.values.filter({ $0 == key }).count < 3, pendingReads.count < 12 else {
@@ -1163,17 +1167,19 @@ final class FolderStore: ObservableObject {
         readRequest = token
         isBusy = true
         status = message
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
             guard let self, self.readRequest == token else { return }
             let stage = self.status
             self.cancelRead()
-            self.errorMessage = "読み込みが15秒以内に完了しませんでした。\n" + stage + "\n接続を確認して再試行するか、別のフォルダを選択してください。"
+            self.errorMessage = "読み込みが\(Int(timeout))秒以内に完了しませんでした。\n" + stage + "\n接続を確認して再試行するか、別のフォルダを選択してください。"
         }
         return token
     }
 
     func cancelRead() {
         guard readRequest != nil else { return }
+        cacheTicket?.cancel()
+        cacheTicket = nil
         readRequest = nil
         isBusy = false
         status = "読み込みを中止しました。"
@@ -1182,6 +1188,7 @@ final class FolderStore: ObservableObject {
     private func finishRead(_ token: UUID) -> Bool {
         pendingReads.removeValue(forKey: token)
         guard readRequest == token else { return false }
+        cacheTicket = nil
         readRequest = nil
         isBusy = false
         return true
@@ -1491,13 +1498,17 @@ final class FolderStore: ObservableObject {
     }
 
     private func open(relativePath: String, url: URL, newPath: [URL]?, restoring: Bool, nextVolume: Bool = false, password: String? = nil, savePassword: Bool = false, folderFallback: FolderEntry? = nil, selectedImage: String? = nil) {
+        let useCache = lightweightNAS && (UserDefaults.standard.object(forKey: "readerNASCache") as? Bool ?? true) &&
+            (BookFormat.isArchive(url) || url.pathExtension.lowercased() == "pdf")
         guard reader == nil, let access = root,
-              let token = beginRead("書籍を読み込んでいます…") else { return }
+              let token = beginRead("書籍を読み込んでいます…", timeout: useCache ? 180 : 15) else { return }
+        let ticket = ReaderCacheTicket()
+        cacheTicket = ticket
         let passwordKey = (rootIdentity ?? "") + "/" + relativePath
         let supplied = password ?? BookPasswords.get(passwordKey)
         readIO.async {
             let result = Result {
-                try withExtendedLifetime(access) { () throws -> (PDFDocument?, ImageBook?, [FolderEntry]?, FavoriteRecord?) in
+                try withExtendedLifetime(access) { () throws -> (PDFDocument?, ImageBook?, [FolderEntry]?, FavoriteRecord?, ReaderCacheLease?) in
                     // Reject symlinks in any component of saved paths.
                     if let newPath {
                         for folder in newPath.dropFirst() {
@@ -1516,17 +1527,25 @@ final class FolderStore: ObservableObject {
                         listed = nil
                     }
                     let isDirectory = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                    let lease = useCache && !isDirectory ? try ReaderCacheLease.copy(url, ticket: ticket) { done, total in
+                        let percent = total > 0 ? " \(Int(Double(done) / Double(total) * 100))%" : ""
+                        self.readStage(token, "一時キャッシュ取得中…\(percent)  \(done / 1048576) MB")
+                    } : nil
+                    try ticket.check()
+                    let input = lease?.url ?? url
+                    self.readStage(token, "書籍を読み込んでいます…")
                     if !isDirectory && url.pathExtension.lowercased() == "pdf" {
-                        return (try FileReader.pdf(at: url), nil, listed, try? LibraryFiles.register(relativePath, root: access.url, folder: false, hashContent: false))
+                        return (try FileReader.pdf(at: input), nil, listed, try? LibraryFiles.register(relativePath, root: access.url, folder: false, hashContent: false), lease)
                     }
-                    let book = try ImageBook.open(url, password: supplied)
-                    return (nil, book, listed, try? LibraryFiles.register(relativePath, root: access.url, folder: isDirectory, hashContent: false))
+                    let book = try ImageBook.open(input, password: supplied)
+                    book.cacheLease = lease
+                    return (nil, book, listed, try? LibraryFiles.register(relativePath, root: access.url, folder: isDirectory, hashContent: false), lease)
                 }
             }
             DispatchQueue.main.async {
                 guard self.finishRead(token) else { return }
                 switch result {
-                case .success(let (document, book, listed, tracked)):
+                case .success(let (document, book, listed, tracked, lease)):
                     if savePassword, let password { BookPasswords.set(password, key: passwordKey) }
                     self.status = "書籍を読み込みました。"
                     if let tracked, !(self.readingHistory.trackedFiles ?? []).contains(where: { $0.relativePath == relativePath }) {
@@ -1545,7 +1564,7 @@ final class FolderStore: ObservableObject {
                     }
                     self.saveHistory()
                     let item = ReaderItem(name: url.lastPathComponent, relativePath: relativePath,
-                                             initialPage: page, document: document, imageBook: book, access: access)
+                                             initialPage: page, document: document, imageBook: book, access: access, cacheLease: lease)
                     self.reader = item
                     self.prepareNextBooks(item)
                 case .failure(let error):
