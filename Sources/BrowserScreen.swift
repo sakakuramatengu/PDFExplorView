@@ -1060,13 +1060,13 @@ private struct BrowserCell: View {
         Text(record.name + " ・ " + dateText(record.viewedAt)).lineLimit(1)
             .onTapGesture(perform: open)
         if config.detail {
-            Text("\(record.pageIndex + 1)/\(record.pageCount)ページ ・ \(record.status.title)").lineLimit(1)
+            Text("\(record.pageIndex + 1)/\(record.pageCount)ページ ・ \(record.status.title) ・ \(PageProgress.percent(record))%").lineLimit(1)
             historyProgress(record)
         }
     }
 
     private func historyProgress(_ record: ReadingRecord) -> some View {
-        let value = Double(record.status == .read ? record.pageCount : record.pageIndex + 1)
+        let value = Double(record.status == .read ? record.pageCount : record.status == .unread ? 0 : min(record.pageCount, record.pageIndex + 1))
         let total = Double(max(1, record.pageCount))
         return ProgressView(value: value, total: total).tint(Color.accentColor)
     }
@@ -1085,7 +1085,7 @@ private struct BrowserCell: View {
                 if config.status { Text(fileState.title).foregroundStyle(stateColor) }
                 if config.page, let total = imagePageCount ?? row.record?.imageNames?.count ?? row.record?.pageCount, total > 0 {
                     let position = fileState == .unread ? 0 : min(total, (row.record?.pageIndex ?? 0) + 1)
-                    Text("\(position)/\(total)")
+                    Text("\(position)/\(total) ・ \(PageProgress.percent(position: fileState == .read ? total : position, total: total))%")
                 }
             }.lineLimit(1)
         }
@@ -1134,7 +1134,7 @@ private struct BrowserCell: View {
         HStack(spacing: 4) {
             if config.status { Text(fileState.title).foregroundStyle(stateColor) }
             if showPage, let record = row.record {
-                Text("\(record.pageIndex + 1)/\(record.pageCount)")
+                Text("\(record.pageIndex + 1)/\(record.pageCount) ・ \(PageProgress.percent(record))%")
             }
         }
         .lineLimit(1)
