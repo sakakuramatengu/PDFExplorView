@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 // Conservative ZIP32 fast path. Unsupported flags, ZIP64, encryption,
 // ambiguous names and unusual layouts fall back to the established reader.
@@ -14,6 +15,7 @@ struct IndexedZIP {
         let flags: UInt16
     }
     let entries: [Entry]
+    let legacyNames: Bool
     private static func u16(_ d: Data, _ i: Int) -> UInt16 {
         UInt16(d[i]) | (UInt16(d[i+1]) << 8)
     }
@@ -46,10 +48,12 @@ struct IndexedZIP {
             guard u16(tail,end+4) == 0, u16(tail,end+6) == 0, Int(u16(tail,end+8)) == count,
                   count > 0, count <= 50000, size <= 16*1024*1024,
                   offset + UInt64(size) == length - UInt64(tailSize) + UInt64(end) else { throw BookError.unreadable }
-            let cd = try read(h, offset, size)
+            let tailStart = length - UInt64(tailSize)
+            let cd = offset >= tailStart ? Data(tail[Int(offset-tailStart)..<Int(offset-tailStart)+size]) : try read(h, offset, size)
             var pos = 0
             var entries: [Entry] = []
             var names = Set<String>()
+            var legacyNames = false
             for _ in 0..<count {
                 guard pos + 46 <= cd.count, u32(cd,pos) == 0x02014b50 else { throw BookError.unreadable }
                 let flags = u16(cd,pos+8), method = u16(cd,pos+10)
@@ -60,8 +64,15 @@ struct IndexedZIP {
                 guard next <= cd.count, n > 0, u16(cd,pos+34) == 0, flags & 0x2041 == 0,
                       packed != Int(UInt32.max), unpacked != Int(UInt32.max), local < offset else { throw BookError.unreadable }
                 let raw = Data(cd[(pos+46)..<(pos+46+n)])
-                // Non-UTF8 names use the already verified CP932/libarchive path.
-                guard let name = String(data: raw, encoding: .utf8), !name.contains("\0") else { throw BookError.unreadable }
+                let cp932 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.dosJapanese.rawValue)))
+                let name: String
+                if let utf8 = String(data: raw, encoding: .utf8) {
+                    name = utf8
+                } else if flags & 0x0800 == 0, let legacy = String(data: raw, encoding: cp932) {
+                    name = legacy
+                    legacyNames = true
+                } else { throw BookError.unreadable }
+                guard !name.contains("\0") else { throw BookError.unreadable }
                 let normalized = name.replacingOccurrences(of: "\\", with: "/")
                 let parts = normalized.split(separator: "/")
                 let unixMode = u32(cd,pos+38) >> 16
@@ -76,7 +87,7 @@ struct IndexedZIP {
                 pos = next
             }
             guard pos == cd.count, !entries.isEmpty else { throw BookError.unreadable }
-            return IndexedZIP(entries: entries.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+            return IndexedZIP(entries: entries.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }, legacyNames: legacyNames)
         }
     }
     func data(_ index: Int, at url: URL) throws -> Data {
@@ -88,8 +99,10 @@ struct IndexedZIP {
             guard Self.u32(header,0) == 0x04034b50, Self.u16(header,6) == e.flags,
                   Self.u16(header,8) == e.method else { throw BookError.unreadable }
             let n = Int(Self.u16(header,26)), extra = Int(Self.u16(header,28))
-            guard n == e.rawName.count, try Self.read(h,e.offset+30,n) == e.rawName else { throw BookError.unreadable }
-            let packed = try Self.read(h, e.offset + UInt64(30+n+extra), e.packed)
+            guard n == e.rawName.count else { throw BookError.unreadable }
+            let block = try Self.read(h, e.offset + 30, n + extra + e.packed)
+            guard Data(block.prefix(n)) == e.rawName else { throw BookError.unreadable }
+            let packed = Data(block.dropFirst(n + extra))
             var output = Data(count: e.size)
             let ok = packed.withUnsafeBytes { src in
                 output.withUnsafeMutableBytes { dst in

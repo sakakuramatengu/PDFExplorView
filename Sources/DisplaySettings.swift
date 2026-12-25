@@ -1,3 +1,4 @@
+import UIKit
 import SwiftUI
 
 enum BrowserLayout: String, Codable, CaseIterable, Identifiable {
@@ -174,7 +175,10 @@ struct SettingsScreen: View {
                     }, set: { UserDefaults.standard.set($0, forKey: "readerAhead") })) {
                         ForEach([0, 3, 5, 10], id: \.self) { Text("\($0)ページ").tag($0) }
                     }
-                    Text("軽量表示がONのルートのPDF・圧縮書籍を閲覧中だけ一時保存します。画像キャッシュは最大64MBを目安に自動調整します。終了後は解放し、強制終了時の残存ファイルは次回起動時に削除します。").font(.caption).foregroundStyle(.secondary)
+                    Text("ZIPは可能な場合に必要なページを直接取得します。一時キャッシュONでは対応するNAS書籍を閲覧中に一時保存します。画像キャッシュは最大64MBを目安に自動調整します。").font(.caption).foregroundStyle(.secondary)
+                    Button("直近の閲覧計測結果をコピー") {
+                        UIPasteboard.general.string = ReaderTiming.shared.report
+                    }
                 }
                 Section("NAS・PC共有の高速化") {
                     Toggle("選択中ルートの軽量表示", isOn: Binding(get: { store.lightweightNAS }, set: { store.setLightweightNAS($0) }))

@@ -183,6 +183,9 @@ final class ImageBook: @unchecked Sendable {
         return book
     }
     var supportsProgressiveCache: Bool { indexedZIP != nil }
+    var indexedMode: String { indexedZIP?.legacyNames == true ? "ZIP直接アクセス（CP932）" : "ZIP直接アクセス（UTF-8）" }
+    var timingID: UUID?
+    private var firstPageMeasured = false
     func startProgressiveCache(access: FolderAccess) {
         leaseLock.lock()
         guard indexedZIP != nil, !copyStarted, !lifetime.cancelled else { leaseLock.unlock(); return }
@@ -454,6 +457,10 @@ final class ImageBook: @unchecked Sendable {
                         try self.lifetime.check()
                         let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 16 * 1024 * 1024
                         self.pageCache.setObject(image, forKey: key, cost: cost)
+                        if !self.firstPageMeasured, let id = self.timingID {
+                            self.firstPageMeasured = true
+                            ReaderTiming.shared.note(id, "初回画像デコード完了")
+                        }
                         return image
                     })
                 }
@@ -464,7 +471,8 @@ final class ImageBook: @unchecked Sendable {
         // Only prefetch local cached archives or ordinary local image books.
         // Direct remote reads must not add speculative network load.
         guard cacheLease != nil || indexedZIP != nil else { return }
-        let ahead = min(10, max(0, UserDefaults.standard.object(forKey: "readerAhead") as? Int ?? 10))
+        let configured = min(10, max(0, UserDefaults.standard.object(forKey: "readerAhead") as? Int ?? 10))
+        let ahead = cacheLease == nil ? min(3, configured) : configured
         guard ahead > 0, index + 1 < count else { return }
         for i in (index + 1)...min(count - 1, index + ahead) {
             guard !Task.isCancelled, !lifetime.cancelled else { return }
