@@ -43,7 +43,7 @@ final class ReaderCacheLease: @unchecked Sendable {
             var last = Date.distantPast
             while true {
                 try ticket.check()
-                guard let data = try input.read(upToCount: 1024 * 1024), !data.isEmpty else { break }
+                guard let data = try input.read(upToCount: 4 * 1024 * 1024), !data.isEmpty else { break }
                 try ticket.check()
                 try output.write(contentsOf: data)
                 done += Int64(data.count)

@@ -1527,6 +1527,14 @@ final class FolderStore: ObservableObject {
                         listed = nil
                     }
                     let isDirectory = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                    // Ordinary ZIPs can start from a central-directory index
+                    // without waiting for a full NAS copy. Verify the actual
+                    // initial page before publishing the reader.
+                    if useCache && !isDirectory && ["zip", "cbz"].contains(url.pathExtension.lowercased()),
+                       let indexed = try? ImageBook.openIndexed(url) {
+                        try ticket.check()
+                        return (nil, indexed, listed, try? LibraryFiles.register(relativePath, root: access.url, folder: false, hashContent: false), nil)
+                    }
                     let lease = useCache && !isDirectory ? try ReaderCacheLease.copy(url, ticket: ticket) { done, total in
                         let percent = total > 0 ? " \(Int(Double(done) / Double(total) * 100))%" : ""
                         self.readStage(token, "一時キャッシュ取得中…\(percent)  \(done / 1048576) MB")
@@ -1566,6 +1574,14 @@ final class FolderStore: ObservableObject {
                     let item = ReaderItem(name: url.lastPathComponent, relativePath: relativePath,
                                              initialPage: page, document: document, imageBook: book, access: access, cacheLease: lease)
                     self.reader = item
+                    if let book, book.supportsProgressiveCache {
+                        // Wait for the initial page before starting the full copy.
+                        Task {
+                            _ = await book.load(page)
+                            guard self.reader?.id == item.id else { return }
+                            book.startProgressiveCache(access: access)
+                        }
+                    }
                     self.prepareNextBooks(item)
                 case .failure(let error):
                     if let issue = error as? BookError {

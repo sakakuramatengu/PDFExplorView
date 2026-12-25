@@ -152,6 +152,11 @@ final class ImageBook: @unchecked Sendable {
     private let password: String?
     private let usesUnrar: Bool
     private let archiveCharset: String?
+    private var indexedZIP: IndexedZIP?
+    private let leaseLock = NSLock()
+    private var storedLease: ReaderCacheLease?
+    private var copyStarted = false
+    private static let copyQueue = DispatchQueue(label: "BookExView.readerCopy", qos: .utility)
     var count: Int { pages.count }
     private init(url: URL, folder: Bool, pages: [Page], password: String?, usesUnrar: Bool = false, archiveCharset: String? = nil) {
         self.url = url; isFolder = folder; self.pages = pages; self.password = password; self.usesUnrar = usesUnrar; self.archiveCharset = archiveCharset
@@ -167,6 +172,29 @@ final class ImageBook: @unchecked Sendable {
             guard isRAR, let issue = error as? BookError, issue != .noImages, issue != .tooLarge,
                   (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true else { throw error }
             return try openUsingUnrar(url, password: password, verify: verify)
+        }
+    }
+    static func openIndexed(_ url: URL) throws -> ImageBook {
+        let zip = try IndexedZIP.open(url)
+        let book = ImageBook(url: url, folder: false, pages: zip.entries.enumerated().map {
+            Page(name: $0.element.name, index: $0.offset, url: nil)
+        }, password: nil)
+        book.indexedZIP = zip
+        return book
+    }
+    var supportsProgressiveCache: Bool { indexedZIP != nil }
+    func startProgressiveCache(access: FolderAccess) {
+        leaseLock.lock()
+        guard indexedZIP != nil, !copyStarted, !lifetime.cancelled else { leaseLock.unlock(); return }
+        copyStarted = true
+        leaseLock.unlock()
+        Self.copyQueue.async {
+            withExtendedLifetime(access) {
+                guard let lease = try? ReaderCacheLease.copy(self.url, ticket: self.lifetime, progress: { _,_ in }) else { return }
+                self.leaseLock.lock()
+                if !self.lifetime.cancelled { self.storedLease = lease }
+                self.leaseLock.unlock()
+            }
         }
     }
     private static func openUsingLibarchive(_ url: URL, password: String?, verify: Bool) throws -> ImageBook {
@@ -350,7 +378,11 @@ final class ImageBook: @unchecked Sendable {
         guard pages.indices.contains(index) else { throw BookError.unreadable }
         let page = pages[index]
         let source: CGImageSource?
-        if let file = page.url {
+        if let indexedZIP {
+            let lease = cacheLease
+            let data = try indexedZIP.data(index, at: lease?.url ?? url)
+            source = CGImageSourceCreateWithData(data as CFData, nil)
+        } else if let file = page.url {
             return try FileReader.coordinated(file) { actual in
                 guard let src = CGImageSourceCreateWithURL(actual as CFURL, nil) else { throw BookError.unreadable }
                 return try Self.decode(src, maxPixel: maxPixel)
@@ -390,7 +422,10 @@ final class ImageBook: @unchecked Sendable {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { throw BookError.unreadable }
         return UIImage(cgImage: image)
     }
-    var cacheLease: ReaderCacheLease?
+    var cacheLease: ReaderCacheLease? {
+        get { leaseLock.lock(); defer { leaseLock.unlock() }; return storedLease }
+        set { leaseLock.lock(); storedLease = newValue; leaseLock.unlock() }
+    }
     private let pageQueue = DispatchQueue(label: "BookExView.imagePages", qos: .userInitiated)
     private let pageCache: NSCache<NSNumber, UIImage> = {
         let cache = NSCache<NSNumber, UIImage>()
@@ -402,6 +437,7 @@ final class ImageBook: @unchecked Sendable {
     func releasePages() {
         lifetime.cancel()
         pageCache.removeAllObjects()
+        cacheLease = nil
     }
     func load(_ index: Int) async -> Result<UIImage, Error> {
         let ticket = ReaderCacheTicket()
@@ -427,7 +463,7 @@ final class ImageBook: @unchecked Sendable {
     func prefetch(around index: Int) async {
         // Only prefetch local cached archives or ordinary local image books.
         // Direct remote reads must not add speculative network load.
-        guard cacheLease != nil else { return }
+        guard cacheLease != nil || indexedZIP != nil else { return }
         let ahead = min(10, max(0, UserDefaults.standard.object(forKey: "readerAhead") as? Int ?? 10))
         guard ahead > 0, index + 1 < count else { return }
         for i in (index + 1)...min(count - 1, index + ahead) {
