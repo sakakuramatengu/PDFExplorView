@@ -18,6 +18,13 @@ final class ScrollAnchors {
     }
 
     func anchor(for context: String) -> String? { values[context] }
+    func snapshot() -> [String: String] { values }
+    func replace(_ restored: [String: String]) {
+        pending?.cancel()
+        values = restored
+        dirty = true
+        flush()
+    }
 
     func record(_ anchor: String, for context: String) {
         guard values[context] != anchor else { return }

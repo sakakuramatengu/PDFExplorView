@@ -1065,6 +1065,84 @@ final class FolderStore: ObservableObject {
         return readingHistory.records[key]
     }
 
+    var canManageBackup: Bool {
+        !isBusy && reader == nil && !trackingBusy && !favoritesBusy && !inventoryBusy && canSaveArchive
+    }
+
+    func backupSnapshot(display: DisplayValues) -> BookBackupPayload {
+        var snapshot = archive
+        if let rootIdentity { snapshot.roots[rootIdentity] = readingHistory }
+        let defaults = UserDefaults.standard
+        return BookBackupPayload(createdAt: Date(), archive: snapshot, roots: registeredRoots,
+            activeRoot: rootIdentity ?? defaults.string(forKey: identityKey),
+            registry: defaults.dictionary(forKey: rootRegistryKey) as? [String: String] ?? [:],
+            display: display, anchors: ScrollAnchors.shared.snapshot(),
+            resume: ReadingStorage.shouldRestore, autoRead: ReadingStorage.autoRead,
+            keepAwake: defaults.object(forKey: "pdfexplorview.keepAwake.v1") as? Bool ?? false,
+            tab: defaults.string(forKey: "pdfexplorview.lastTab.v1") ?? "browse")
+    }
+
+    func restoreBackup(_ incoming: BookBackupPayload, merge: Bool, settings: DisplaySettings,
+                       completion: @escaping (Result<Void, Error>) -> Void) {
+        guard canManageBackup else { completion(.failure(BookBackupError.busy)); return }
+        let current = backupSnapshot(display: settings.values)
+        let target = merge ? current.merging(incoming) : incoming
+        do { try target.validate() } catch { completion(.failure(error)); return }
+        isBusy = true
+        deferredTracking?.cancel()
+        // Drain queued history writes before saving the replacement.
+        writer.whenDrained { [weak self] in
+            guard let self else { completion(.failure(BookBackupError.busy)); return }
+            self.io.async {
+                let result = Result {
+                    try BookBackupCodec.saveRecovery(current)
+                    try ReadingStorage.save(target.archive)
+                }
+                DispatchQueue.main.async {
+                    self.isBusy = false
+                    switch result {
+                    case .failure(let error): completion(.failure(error))
+                    case .success:
+                        self.root = nil
+                        self.rootIdentity = nil
+                        self.rootName = nil
+                        self.requestedRootID = nil
+                        self.path = []
+                        self.entries = []
+                        self.forwardPaths = []
+                        self.inventory = nil
+                        self.inventoryError = nil
+                        self.missingFavorites = []
+                        self.rootAssetRevisions.removeAll()
+                        self.assetRevision = UUID()
+                        self.archive = target.archive
+                        self.readingHistory = RootReadingHistory()
+                        self.registeredRoots = target.roots
+                        self.saveRegisteredRoots()
+                        let defaults = UserDefaults.standard
+                        defaults.set(target.registry, forKey: self.rootRegistryKey)
+                        defaults.removeObject(forKey: self.bookmarkKey)
+                        defaults.removeObject(forKey: self.identityKey)
+                        if let id = target.activeRoot, let item = target.roots.first(where: { $0.id == id }) {
+                            defaults.set(id, forKey: self.identityKey)
+                            defaults.set(item.bookmark, forKey: self.bookmarkKey)
+                        }
+                        settings.values = target.display
+                        ScrollAnchors.shared.replace(target.anchors)
+                        defaults.set(target.resume, forKey: ReadingStorage.restoreSetting)
+                        defaults.set(target.autoRead, forKey: "pdfexplorview.autoRead.v1")
+                        defaults.set(target.keepAwake, forKey: "pdfexplorview.keepAwake.v1")
+                        // Stay on Settings after restore; avoid an unexpected reader launch.
+                        self.status = "復元完了。必要に応じてルートを再接続してください。"
+                        self.didAttemptRestore = true
+                        completion(.success(()))
+                        if let id = target.activeRoot ?? target.roots.first?.id { self.switchRoot(id) }
+                    }
+                }
+            }
+        }
+    }
+
     private func saveHistory(completion: ((Bool) -> Void)? = nil) {
         guard let rootIdentity else { completion?(false); return }
         archive.roots[rootIdentity] = readingHistory
@@ -1243,7 +1321,7 @@ final class FolderStore: ObservableObject {
         }
     }
 
-    func selectRoot(_ url: URL) {
+    func selectRoot(_ url: URL, relinkID: String? = nil) {
         if canCancelRead { cancelRead() }
         guard let token = beginRead("フォルダへのアクセス権を確認しています…", group: url.standardizedFileURL.path) else { return }
         didAttemptRestore = true
@@ -1259,7 +1337,25 @@ final class FolderStore: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard self.finishRead(token) else { return }
-                self.finishRoot(result, restored: false)
+                if let relinkID, case .success(let (access, _, _)) = result {
+                    let registry = UserDefaults.standard.dictionary(forKey: self.rootRegistryKey) as? [String: String] ?? [:]
+                    if let other = registry[access.url.standardizedFileURL.path], other != relinkID,
+                       self.registeredRoots.contains(where: { $0.id == other }) {
+                        self.errorMessage = "このフォルダは別のルートとして登録済みです。登録を確認してください。"
+                        return
+                    }
+                    // Old filesystem identities and bookmarks are not portable.
+                    if var history = self.archive.roots[relinkID] {
+                        history.favorites = history.favorites?.map { item in
+                            var copy = item; copy.bookmark = nil; copy.resourceID = nil; return copy
+                        }
+                        history.trackedFiles = nil
+                        self.archive.roots[relinkID] = history
+                    }
+                    if self.rootIdentity == relinkID { self.readingHistory = self.archive.roots[relinkID] ?? RootReadingHistory() }
+                    UserDefaults.standard.set(registry.filter { $0.value != relinkID }, forKey: self.rootRegistryKey)
+                }
+                self.finishRoot(result, restored: false, identityOverride: relinkID)
             }
         }
     }

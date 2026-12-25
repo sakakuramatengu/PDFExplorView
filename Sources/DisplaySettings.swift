@@ -159,6 +159,9 @@ struct SettingsScreen: View {
                     }
                 }
                 Section("データ管理") {
+                    NavigationLink("バックアップ・復元") {
+                        BookBackupScreen(store: store, settings: settings)
+                    }
                     NavigationLink("閲覧状況集計") {
                         ReadingStatsScreen(store: store, initialFolder: nil, openFolder: openFolder)
                     }.disabled(store.rootName == nil)
