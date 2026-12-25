@@ -75,6 +75,12 @@ struct BrowserScreen: View {
     @State private var managementRevision = UUID()
     @State private var cachedRows = BrowserRowsCache()
     @State private var searching = false
+    @State private var browseStatus = "all"
+    @State private var browseType = "all"
+    @State private var recursiveSearch = true
+    @State private var historySort = "date"
+    private var effectiveFilter: String { isBrowse ? browseStatus + "|" + browseType : filter }
+    private var effectiveSort: String { isHistory ? historySort : isFavorites ? favoriteSort : config.sort.rawValue }
     @State private var showListSettings = false
     @State private var showRootManagement = false
     @State private var positionReady = false
@@ -88,10 +94,10 @@ struct BrowserScreen: View {
         if isFavorites { return "favorite/" + rootKey }
         return "browse/" + store.currentFolderKey
     }
-    private var searchKey: String { store.currentFolderKey + "|" + query.trimmingCharacters(in: .whitespacesAndNewlines) + "|" + String(isActive) + "|" + managementRevision.uuidString }
+    private var searchKey: String { store.currentFolderKey + "|" + query.trimmingCharacters(in: .whitespacesAndNewlines) + "|" + String(isActive) + "|" + managementRevision.uuidString + "|" + String(recursiveSearch) + "|" + store.listingRevision.uuidString }
     private var rows: [BrowserRow] {
         let key = RowsKey(revision: store.rowsRevision, context: contextKey, query: query,
-                          filter: filter, sort: isFavorites ? favoriteSort : config.sort.rawValue, searchRevision: searchRevision)
+                          filter: effectiveFilter, sort: effectiveSort, searchRevision: searchRevision)
         if cachedRows.key == key { return cachedRows.rows }
         let result = buildRows()
         cachedRows.key = key
@@ -102,17 +108,19 @@ struct BrowserScreen: View {
     private func buildRows() -> [BrowserRow] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if isHistory {
-            return store.viewedRecords.filter { record in
+            let history = store.viewedRecords.filter { record in
                 (filter == "all" || (filter == "read" ? record.status == .read : record.status == .reading)) &&
-                (text.isEmpty || (record.name + " " + record.parentName).localizedCaseInsensitiveContains(text))
+                BrowserSearch.matches(text, in: record.name + " " + record.parentName)
             }.compactMap { record in
                 store.entry(for: record).map { BrowserRow(entry: $0, record: record, latest: record.viewedAt) }
             }
+            if historySort == "date" { return history }
+            return history.sorted { ordered($0, $1, by: historySort) }
         }
         if isFavorites {
             let list = store.favorites.filter { item in
                 (filter == "all" || (filter == "folder" ? item.isFolder : !item.isFolder)) &&
-                (text.isEmpty || (item.name + " " + item.parentName).localizedCaseInsensitiveContains(text))
+                BrowserSearch.matches(text, in: item.name + " " + item.parentName)
             }.compactMap { item -> BrowserRow? in
                 guard let entry = store.entry(for: item) else { return nil }
                 return BrowserRow(entry: entry, record: store.record(for: entry), latest: store.lastViewed(for: entry), favorite: item)
@@ -123,22 +131,37 @@ struct BrowserScreen: View {
                     let ad = a.latest ?? .distantPast, bd = b.latest ?? .distantPast
                     if ad != bd { return ad > bd }
                 }
-                if a.entry.isFolder != b.entry.isFolder { return a.entry.isFolder }
-                let order = a.entry.name.localizedStandardCompare(b.entry.name)
-                return order == .orderedSame ? a.entry.url.absoluteString < b.entry.url.absoluteString : order == .orderedAscending
+                return ordered(a, b, by: favoriteSort)
             }
         }
-        let items = text.isEmpty ? store.entries : results
-        let data = items.map { BrowserRow(entry: $0, record: store.record(for: $0), latest: store.lastViewed(for: $0)) }
-        if text.isEmpty && config.sort == .name { return data } // already sorted during folder I/O
-        return data.sorted { a, b in
-            if config.sort == .date {
-                let da = a.latest ?? .distantPast, db = b.latest ?? .distantPast
-                if da != db { return da > db }
-            }
-            if a.entry.isFolder != b.entry.isFolder { return a.entry.isFolder }
-            return a.entry.name.localizedStandardCompare(b.entry.name) == .orderedAscending
+        let items = text.isEmpty ? store.entries : recursiveSearch ? results : store.entries.filter { BrowserSearch.matches(text, in: $0.name) }
+        let data = items.map { BrowserRow(entry: $0, record: store.record(for: $0), latest: store.lastViewed(for: $0)) }.filter { row in
+            if row.entry.isFolder { return browseType == "all" || browseType == "folder" }
+            if browseType == "folder" { return false }
+            if browseType == "pdf" && row.entry.url.pathExtension.lowercased() != "pdf" { return false }
+            if browseType == "archive" && !BookFormat.isArchive(row.entry.url) { return false }
+            if browseType == "image" && !BookFormat.isImage(row.entry.url) { return false }
+            let status = row.record?.status ?? .unread
+            return browseStatus == "all" || (browseStatus == "read" && status == .read) ||
+                (browseStatus == "reading" && status == .reading) || (browseStatus == "unread" && status == .unread)
         }
+        if (text.isEmpty || !recursiveSearch) && config.sort == .name { return data }
+        return data.sorted { ordered($0, $1, by: config.sort.rawValue) }
+    }
+
+    private func ordered(_ a: BrowserRow, _ b: BrowserRow, by sort: String) -> Bool {
+        if a.entry.isFolder != b.entry.isFolder { return a.entry.isFolder }
+        if sort == "date" || sort == "oldest" {
+            if (a.latest == nil) != (b.latest == nil) { return a.latest != nil }
+            if let ad = a.latest, let bd = b.latest, ad != bd { return sort == "date" ? ad > bd : ad < bd }
+        }
+        if sort == "sizeLarge" || sort == "sizeSmall" {
+            if (a.entry.byteSize == nil) != (b.entry.byteSize == nil) { return a.entry.byteSize != nil }
+            if let av = a.entry.byteSize, let bv = b.entry.byteSize, av != bv { return sort == "sizeLarge" ? av > bv : av < bv }
+        }
+        let order = a.entry.name.localizedStandardCompare(b.entry.name)
+        if order == .orderedSame { return a.entry.url.absoluteString < b.entry.url.absoluteString }
+        return sort == "nameDesc" ? order == .orderedDescending : order == .orderedAscending
     }
 
     var body: some View {
@@ -187,6 +210,7 @@ struct BrowserScreen: View {
                         }
                     }.padding(8)
                 }
+                if isBrowse { browseFilters }
                 if isHistory {
                     Picker("閲覧状態", selection: $filter) {
                         Text("すべて").tag("all")
@@ -271,6 +295,9 @@ struct BrowserScreen: View {
                 }
             }
             .onChange(of: query) { _ in editing = nil; selected.removeAll() }
+            .onChange(of: effectiveFilter) { _ in selected.removeAll(); editing = nil; resetPosition() }
+            .onChange(of: effectiveSort) { _ in resetPosition() }
+            .onChange(of: recursiveSearch) { _ in selected.removeAll(); cachedRows.key = nil; searchRevision = UUID(); resetPosition() }
             .onDisappear { ScrollAnchors.shared.flush() }
             .onChange(of: isActive) { active in
                 if active { resetPosition() } else { editing = nil; dragMove = nil; ScrollAnchors.shared.flush() }
@@ -294,7 +321,7 @@ struct BrowserScreen: View {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         results = []
         searchRevision = UUID()
-        if q.isEmpty { searching = false; return }
+        if q.isEmpty || !recursiveSearch { searching = false; return }
         searching = true
         try? await Task.sleep(nanoseconds: 250_000_000)
         guard !Task.isCancelled else { return }
@@ -359,12 +386,57 @@ struct BrowserScreen: View {
         }.padding(.vertical, 6)
     }
 
+    private var browseFilters: some View {
+        HStack {
+            Menu {
+                Picker("閲覧状態", selection: $browseStatus) {
+                    Text("すべて").tag("all")
+                    Text("未読").tag("unread")
+                    Text("閲覧中").tag("reading")
+                    Text("既読").tag("read")
+                }
+            } label: {
+                Label(["all":"全状態","unread":"未読","reading":"閲覧中","read":"既読"][browseStatus] ?? "全状態", systemImage: "line.3.horizontal.decrease.circle")
+            }
+            Spacer()
+            Menu {
+                Picker("種類", selection: $browseType) {
+                    Text("すべて").tag("all")
+                    Text("フォルダ").tag("folder")
+                    Text("PDF").tag("pdf")
+                    Text("圧縮書籍").tag("archive")
+                    Text("画像").tag("image")
+                }
+            } label: {
+                Label(["all":"全種類","folder":"フォルダ","pdf":"PDF","archive":"圧縮書籍","image":"画像"][browseType] ?? "全種類", systemImage: "doc")
+            }
+            Spacer()
+            Menu {
+                Button("現在のフォルダのみ") { recursiveSearch = false }
+                Button("サブフォルダを含む") { recursiveSearch = true }
+            } label: { Label(recursiveSearch ? "配下検索" : "直下検索", systemImage: "magnifyingglass") }
+            if browseStatus != "all" || browseType != "all" {
+                Button { browseStatus = "all"; browseType = "all" } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("絞り込み解除")
+            }
+        }.font(.caption).padding(.horizontal, 12).padding(.bottom, 6)
+    }
+
     private var moreMenu: some View {
         Menu {
+            if isHistory {
+                Picker("並び替え", selection: $historySort) {
+                    Text("最終閲覧日時・新しい順").tag("date")
+                    Text("最終閲覧日時・古い順").tag("oldest")
+                    Text("名前・昇順").tag("name")
+                    Text("名前・降順").tag("nameDesc")
+                }
+            }
             if isFavorites {
                 Picker("並び替え", selection: $favoriteSort) {
                     Text("登録日時順").tag("added")
                     Text("名前順").tag("name")
+                    Text("名前・降順").tag("nameDesc")
+                    Text("最終閲覧日時・古い順").tag("oldest")
                     Text("最終閲覧日時順").tag("date")
                 }
             }

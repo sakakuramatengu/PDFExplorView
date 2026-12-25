@@ -8,9 +8,18 @@ enum BrowserLayout: String, Codable, CaseIterable, Identifiable {
 }
 
 enum BrowseSort: String, Codable, CaseIterable, Identifiable {
-    case name, date
+    case name, date, nameDesc, oldest, sizeLarge, sizeSmall
     var id: String { rawValue }
-    var title: String { self == .name ? "名前順" : "最終閲覧日時順" }
+    var title: String {
+        switch self {
+        case .name: return "名前・昇順"
+        case .nameDesc: return "名前・降順"
+        case .date: return "最終閲覧日時・新しい順"
+        case .oldest: return "最終閲覧日時・古い順"
+        case .sizeLarge: return "容量・大きい順"
+        case .sizeSmall: return "容量・小さい順"
+        }
+    }
 }
 
 enum ReaderMode: String, Codable, CaseIterable, Identifiable {

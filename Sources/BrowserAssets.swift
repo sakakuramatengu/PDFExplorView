@@ -229,7 +229,7 @@ enum BrowserAssets {
                                 if ticket.cancelled { break }
                                 if item.isFolder { pending.append(item.url) }
                                 let text = item.name + " " + item.url.deletingLastPathComponent().lastPathComponent
-                                if text.localizedCaseInsensitiveContains(query) { result.append(item) }
+                                if BrowserSearch.matches(query, in: text) { result.append(item) }
                             }
                         }
                     }
