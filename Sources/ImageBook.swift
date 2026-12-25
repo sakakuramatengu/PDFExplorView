@@ -12,7 +12,7 @@ enum BookFormat {
     static func isFile(_ url: URL) -> Bool { isImage(url) || isArchive(url) || url.pathExtension.lowercased() == "pdf" }
 }
 enum BookError: LocalizedError, Equatable {
-    case password, unsupportedEncryption, noImages, unreadable, tooLarge
+    case password, unsupportedEncryption, noImages, unreadable, tooLarge, multiVolume
     var errorDescription: String? {
         switch self {
         case .password: return "パスワードが必要か、入力したパスワードが正しくありません。"
@@ -20,6 +20,7 @@ enum BookError: LocalizedError, Equatable {
         case .noImages: return "閲覧できる画像がありません。"
         case .unreadable: return "画像または圧縮ファイルを読み込めません。破損や未対応の圧縮方式を確認してください。"
         case .tooLarge: return "画像またはページ数が安全上の上限を超えています。"
+        case .multiVolume: return "分割されたRAR・CBRには対応していません。"
         }
     }
 }
@@ -30,6 +31,7 @@ struct BookPasswordRequest: Identifiable {
     let path: [URL]?
     let next: Bool
     let retry: Bool
+    let restoring: Bool
 }
 enum BookPasswords {
     static func query(_ key: String) -> [String: Any] {
@@ -76,16 +78,30 @@ struct BookPasswordScreen: View {
 }
 
 final class ImageBook: @unchecked Sendable {
-    struct Page { let name: String; let index: Int; let url: URL? }
+    struct Page { let name: String; let index: Int; let url: URL?; var encrypted = false }
     let url: URL
     let isFolder: Bool
     let pages: [Page]
     private let password: String?
+    private let usesUnrar: Bool
     var count: Int { pages.count }
-    private init(url: URL, folder: Bool, pages: [Page], password: String?) {
-        self.url = url; isFolder = folder; self.pages = pages; self.password = password
+    private init(url: URL, folder: Bool, pages: [Page], password: String?, usesUnrar: Bool = false) {
+        self.url = url; isFolder = folder; self.pages = pages; self.password = password; self.usesUnrar = usesUnrar
     }
     static func open(_ url: URL, password: String?, verify: Bool = true) throws -> ImageBook {
+        let isRAR = ["rar", "cbr"].contains(url.pathExtension.lowercased())
+        // Keep the previously verified libarchive reader for ordinary archives.
+        // If RAR encryption or another RAR-specific decoder issue is detected,
+        // retry through the read-only UnRAR decoder.
+        do {
+            return try openUsingLibarchive(url, password: password, verify: verify)
+        } catch {
+            guard isRAR, let issue = error as? BookError, issue != .noImages, issue != .tooLarge,
+                  (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true else { throw error }
+            return try openUsingUnrar(url, password: password, verify: verify)
+        }
+    }
+    private static func openUsingLibarchive(_ url: URL, password: String?, verify: Bool) throws -> ImageBook {
         let folder = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
         let pages: [Page]
         if folder {
@@ -136,6 +152,72 @@ final class ImageBook: @unchecked Sendable {
         if verify { _ = try book.image(at: 0, maxPixel: 300) }
         return book
     }
+    private static func withPassword<T>(_ password: String?, _ body: (UnsafePointer<CChar>?) throws -> T) rethrows -> T {
+        if let password { return try password.withCString { try body($0) } }
+        return try body(nil)
+    }
+    private static func rarError(_ status: Int32) -> BookError {
+        switch status {
+        case Int32(BEV_RAR_PASSWORD): return .password
+        case Int32(BEV_RAR_LIMIT): return .tooLarge
+        case Int32(BEV_RAR_VOLUME): return .multiVolume
+        default: return .unreadable
+        }
+    }
+    private static func openUsingUnrar(_ url: URL, password: String?, verify: Bool) throws -> ImageBook {
+        let pages: [Page] = try FileReader.coordinated(url) { actual in
+            try actual.path.withCString { path in
+                try withPassword(password) { pass in
+                    var status: Int32 = 0
+                    guard let list = bev_rar_list(path, pass, &status) else { throw rarError(status) }
+                    defer { bev_rar_free_list(list) }
+                    var pages: [Page] = []
+                    for i in 0..<bev_rar_count(list) {
+                        guard let raw = bev_rar_name(list, i), let name = String(validatingUTF8: raw), !name.isEmpty else { continue }
+                        let normalized = name.replacingOccurrences(of: "\\", with: "/")
+                        let parts = normalized.split(separator: "/")
+                        guard !parts.contains(where: { $0.hasPrefix(".") || $0 == "__MACOSX" }),
+                              BookFormat.isImage(URL(fileURLWithPath: normalized)) else { continue }
+                        let encrypted = bev_rar_encrypted(list, i) != 0
+                        if encrypted && (password?.isEmpty ?? true) { throw BookError.password }
+                        guard bev_rar_size(list, i) <= 64 * 1024 * 1024, pages.count < 10000 else { throw BookError.tooLarge }
+                        pages.append(Page(name: name, index: i, url: nil, encrypted: encrypted))
+                    }
+                    return pages
+                }
+            }
+        }
+        guard !pages.isEmpty else { throw BookError.noImages }
+        let ordered = pages.sorted { a, b in
+            let comparison = a.name.localizedStandardCompare(b.name)
+            return comparison == .orderedSame ? a.index < b.index : comparison == .orderedAscending
+        }
+        let book = ImageBook(url: url, folder: false, pages: ordered, password: password, usesUnrar: true)
+        if verify {
+            // Validate an encrypted image before allowing password storage,
+            // even when a mixed archive's first image is unencrypted.
+            if let encrypted = ordered.firstIndex(where: { $0.encrypted }), encrypted != 0 {
+                _ = try book.image(at: encrypted, maxPixel: 300)
+            }
+            _ = try book.image(at: 0, maxPixel: 300)
+        }
+        return book
+    }
+    private func rarImageData(_ page: Page, at actual: URL) throws -> Data {
+        try actual.path.withCString { path in
+            try Self.withPassword(password) { pass in
+                try page.name.withCString { name in
+                    var status: Int32 = 0
+                    guard let decoded = bev_rar_extract(path, pass, page.index, name, &status) else { throw Self.rarError(status) }
+                    defer { bev_rar_free_data(decoded) }
+                    let count = bev_rar_length(decoded)
+                    guard count > 0, count <= 64 * 1024 * 1024, let bytes = bev_rar_bytes(decoded) else { throw BookError.unreadable }
+                    return Data(bytes: bytes, count: count)
+                }
+            }
+        }
+    }
+
     private static func archiveError(_ a: OpaquePointer) -> BookError {
         let msg = archive_error_string(a).map { String(cString: $0).lowercased() } ?? ""
         if msg.contains("encrypt") && (msg.contains("support") || msg.contains("not implemented")) { return .unsupportedEncryption }
@@ -162,6 +244,11 @@ final class ImageBook: @unchecked Sendable {
                 guard let src = CGImageSourceCreateWithURL(actual as CFURL, nil) else { throw BookError.unreadable }
                 return try Self.decode(src, maxPixel: maxPixel)
             }
+        } else if usesUnrar {
+            let data = try FileReader.coordinated(url) { actual in
+                try rarImageData(page, at: actual)
+            }
+            source = CGImageSourceCreateWithData(data as CFData, nil)
         } else {
             let data = try FileReader.coordinated(url) { actual in
                 try Self.withArchive(actual, password: password) { a in
@@ -493,3 +580,4 @@ private struct ImagePageController: UIViewControllerRepresentable {
         }
     }
 }
+

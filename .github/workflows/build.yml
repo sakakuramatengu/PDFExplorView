@@ -6,6 +6,8 @@ on:
     paths:
       - 'Sources/**'
       - 'project.yml'
+      - 'Native/**'
+      - 'Scripts/**'
       - '.github/workflows/build.yml'
 permissions:
   contents: read
@@ -23,6 +25,8 @@ jobs:
           cp "$RUNNER_TEMP/libarchive-build/libarchive/libarchive.a" archive-ios/lib/
           cp "$RUNNER_TEMP/libarchive/libarchive/archive.h" "$RUNNER_TEMP/libarchive/libarchive/archive_entry.h" archive-ios/include/
           test -f archive-ios/lib/libarchive.a
+      - name: Build UnRAR for iPhone
+        run: bash Scripts/build-unrar.sh
       - name: Generate Xcode project
         run: |
           brew install xcodegen
@@ -36,6 +40,9 @@ jobs:
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/PDFExplorView.app Payload/
           cp "$RUNNER_TEMP/libarchive/COPYING" Payload/PDFExplorView.app/libarchive-LICENSE.txt
+          cp "$RUNNER_TEMP/BookExView-unrar/Sources/Cunrar/license.txt" Payload/PDFExplorView.app/UnRAR-LICENSE.txt
+          cp "$RUNNER_TEMP/BookExView-unrar/Sources/Cunrar/acknow.txt" Payload/PDFExplorView.app/UnRAR-ACKNOWLEDGEMENTS.txt
+          cp "$RUNNER_TEMP/BookExView-unrar/LICENSE.txt" Payload/PDFExplorView.app/Unrar-swift-LICENSE.txt
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/PDFExplorView.app/Info.plist
           version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/PDFExplorView.app/Info.plist)
           [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || exit 1
@@ -47,3 +54,4 @@ jobs:
           name: ${{ steps.package.outputs.name }}
           path: ${{ steps.package.outputs.name }}.ipa
           if-no-files-found: error
+

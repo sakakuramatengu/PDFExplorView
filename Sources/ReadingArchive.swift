@@ -123,9 +123,16 @@ struct RootReadingHistory: Codable {
         readerWasOpen = false
     }
 
-    mutating func opened(_ path: String, pageCount: Int, now: Date = Date(), nextVolume: Bool = false) -> Int {
+    mutating func opened(_ path: String, pageCount: Int, now: Date = Date(), nextVolume: Bool = false,
+                         restoring: Bool = false, selectedPage: Int? = nil) -> Int {
         var record = records[path] ?? ReadingRecord(relativePath: path)
-        if nextVolume && record.status != .reading { record.pageIndex = 0 }
+        let finished = record.viewedAt != nil && record.pageCount > 0 && record.pageIndex >= record.pageCount - 1
+        if let selectedPage {
+            // An explicitly tapped image always opens at that image.
+            record.pageIndex = selectedPage
+        } else if !restoring && (record.status == .read || finished || (nextVolume && record.status != .reading)) {
+            record.pageIndex = 0
+        }
         record.pageCount = max(1, pageCount)
         record.pageIndex = min(max(0, record.pageIndex), record.pageCount - 1)
         record.viewedAt = now
@@ -266,4 +273,5 @@ final class ReadingWriter: @unchecked Sendable {
         queue.async { DispatchQueue.main.async { completion() } }
     }
 }
+
 

@@ -141,7 +141,7 @@ final class FolderStore: ObservableObject {
     @Published var passwordRequest: BookPasswordRequest?
     func submitPassword(_ request: BookPasswordRequest, password: String, save: Bool) {
         passwordRequest = nil
-        open(relativePath: request.relative, url: request.url, newPath: request.path, restoring: false, nextVolume: request.next, password: password, savePassword: save)
+        open(relativePath: request.relative, url: request.url, newPath: request.path, restoring: request.restoring, nextVolume: request.next, password: password, savePassword: save)
     }
     func forgetPassword(_ relative: String) {
         guard let rootIdentity else { return }
@@ -1447,11 +1447,9 @@ final class FolderStore: ObservableObject {
                         self.entries = listed
                         self.readingHistory.lastFolder = self.relativeComponents(for: self.path.last ?? url)
                     }
-                    var page = self.readingHistory.opened(relativePath, pageCount: document?.pageCount ?? book?.count ?? 0, nextVolume: nextVolume)
-                    if let selectedImage, let book, let index = book.pages.firstIndex(where: { $0.name == selectedImage }) {
-                        page = index
-                        self.readingHistory.pageChanged(relativePath, pageIndex: index, pageCount: book.count)
-                    }
+                    let selectedPage = selectedImage.flatMap { name in book?.pages.firstIndex(where: { $0.name == name }) }
+                    let page = self.readingHistory.opened(relativePath, pageCount: document?.pageCount ?? book?.count ?? 0,
+                                                          nextVolume: nextVolume, restoring: restoring, selectedPage: selectedPage)
                     if let book, book.isFolder {
                         self.readingHistory.configureImages(relativePath, names: book.pages.map { $0.name })
                     }
@@ -1465,7 +1463,7 @@ final class FolderStore: ObservableObject {
                         if issue == .noImages, let folderFallback { self.enter(folderFallback); return }
                         if issue == .password {
                             if supplied != nil { BookPasswords.remove(passwordKey) }
-                            self.passwordRequest = BookPasswordRequest(relative: relativePath, url: url, path: newPath, next: nextVolume, retry: supplied != nil)
+                            self.passwordRequest = BookPasswordRequest(relative: relativePath, url: url, path: newPath, next: nextVolume, retry: supplied != nil, restoring: restoring)
                             if restoring { self.readingHistory.closedReader(); self.saveHistory() }
                             return
                         }
@@ -1487,5 +1485,6 @@ final class FolderStore: ObservableObject {
         }
     }
 }
+
 
 
