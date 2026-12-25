@@ -812,12 +812,13 @@ final class FolderStore: ObservableObject {
         guard let parts = relativeComponents(for: entry.url) else { return nil }
         if folderDateCache == nil {
             var index: [String: Date] = [:]
+            let trackedFolders = Set((readingHistory.trackedFiles ?? []).filter { $0.isFolder }.map { $0.relativePath })
             // One pass over history; all ancestors get the latest date.
             for record in readingHistory.records.values {
                 guard let date = record.viewedAt else { continue }
                 var components = record.relativePath.components(separatedBy: "/")
                 guard !components.isEmpty else { continue }
-                components.removeLast()
+                if record.imageNames == nil && !trackedFolders.contains(record.relativePath) { components.removeLast() }
                 while true {
                     let folder = components.joined(separator: "/")
                     if date > (index[folder] ?? .distantPast) { index[folder] = date }
@@ -847,6 +848,11 @@ final class FolderStore: ObservableObject {
     func thumbnail(for entry: FolderEntry) async -> UIImage? {
         guard let root, let components = relativeComponents(for: entry.url) else { return nil }
         return await BrowserAssets.thumbnail(entry: entry, root: root, components: components, revision: assetRevision)
+    }
+
+    func imagePageCount(for entry: FolderEntry) async -> Int? {
+        guard entry.isFolder, let root, let components = relativeComponents(for: entry.url) else { return nil }
+        return await BrowserAssets.imagePageCount(entry: entry, root: root, components: components, revision: assetRevision)
     }
 
     func count(for entry: FolderEntry) async -> Int? {
@@ -963,7 +969,19 @@ final class FolderStore: ObservableObject {
     }
 
     func record(for entry: FolderEntry) -> ReadingRecord? {
-        guard let key = key(for: !entry.isFolder && BookFormat.isImage(entry.url) && self.key(for: entry.url.deletingLastPathComponent()) != nil ? entry.url.deletingLastPathComponent() : entry.url) else { return nil }
+        guard let key = key(for: entry.url) else { return nil }
+        if !entry.isFolder, BookFormat.isImage(entry.url),
+           let parent = self.key(for: entry.url.deletingLastPathComponent()) {
+            guard let book = readingHistory.records[parent] else { return nil }
+            let name = entry.name
+            let visit = book.imageVisits?[name]
+            let index = book.imageNames?.firstIndex(of: name)
+            // Older records have no actual per-page visits; never infer
+            // all earlier pages were read from the saved page index.
+            return ReadingRecord(relativePath: key, pageIndex: index ?? 0,
+                                 pageCount: index == nil ? 0 : (book.imageNames?.count ?? 0),
+                                 viewedAt: visit?.viewedAt, status: visit?.status ?? book.imageDefaultStatus ?? .unread)
+        }
         return readingHistory.records[key]
     }
 
@@ -1002,8 +1020,11 @@ final class FolderStore: ObservableObject {
     }
 
     func mark(_ entry: FolderEntry, as state: ReadStatus) {
-        guard !entry.isFolder, let key = key(for: BookFormat.isImage(entry.url) && self.key(for: entry.url.deletingLastPathComponent()) != nil ? entry.url.deletingLastPathComponent() : entry.url) else { return }
-        mark(key, as: state)
+        guard !entry.isFolder, let key = key(for: entry.url), !isBusy, reader == nil else { return }
+        if BookFormat.isImage(entry.url), let parent = self.key(for: entry.url.deletingLastPathComponent()) {
+            readingHistory.markImage(parent, name: entry.name, status: state)
+            saveHistory()
+        } else { mark(key, as: state) }
     }
 
     func mark(_ relativePath: String, as state: ReadStatus) {
@@ -1018,6 +1039,15 @@ final class FolderStore: ObservableObject {
         let previous = readingHistory.records[item.relativePath]?.pageIndex
         guard previous != pageIndex else { return }
         readingHistory.pageChanged(item.relativePath, pageIndex: pageIndex, pageCount: item.pageCount)
+        saveHistory()
+    }
+
+    func updateImageVisits(readerID: UUID, indices: [Int], current: Int) {
+        guard let item = reader, item.id == readerID, let book = item.imageBook, book.isFolder,
+              book.pages.indices.contains(current) else { return }
+        let names = indices.filter { book.pages.indices.contains($0) }.map { book.pages[$0].name }
+        guard !names.isEmpty else { return }
+        readingHistory.visitImages(item.relativePath, names: names, current: book.pages[current].name)
         saveHistory()
     }
 
@@ -1422,6 +1452,9 @@ final class FolderStore: ObservableObject {
                         page = index
                         self.readingHistory.pageChanged(relativePath, pageIndex: index, pageCount: book.count)
                     }
+                    if let book, book.isFolder {
+                        self.readingHistory.configureImages(relativePath, names: book.pages.map { $0.name })
+                    }
                     self.saveHistory()
                     let item = ReaderItem(name: url.lastPathComponent, relativePath: relativePath,
                                              initialPage: page, document: document, imageBook: book, access: access)
@@ -1454,4 +1487,5 @@ final class FolderStore: ObservableObject {
         }
     }
 }
+
 

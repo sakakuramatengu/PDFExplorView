@@ -13,12 +13,23 @@ enum ReadStatus: String, Codable {
 }
 
 // Relative paths distinguish identically named PDFs in different folders.
+struct ImageVisit: Codable {
+    var status: ReadStatus
+    var viewedAt: Date?
+}
+
 struct ReadingRecord: Codable, Identifiable {
     var relativePath: String
     var pageIndex: Int = 0
     var pageCount: Int = 0
     var viewedAt: Date?
     var status: ReadStatus = .unread
+    // Optional fields keep older JSON archives readable. Page visits live
+    // inside the book record, never in the book/history counts.
+    var imageNames: [String]?
+    var imageVisits: [String: ImageVisit]?
+    var imageDefaultStatus: ReadStatus?
+    var currentImage: String?
 
     var id: String { relativePath }
     var name: String { relativePath.components(separatedBy: "/").last ?? relativePath }
@@ -41,6 +52,21 @@ struct RootReadingHistory: Codable {
     // Migrate history only when the destination does not already have a record.
     mutating func relocate(from old: String, to new: String, folder: Bool) {
         guard old != new else { return }
+        if !folder {
+            let oldParts = old.components(separatedBy: "/")
+            let newParts = new.components(separatedBy: "/")
+            let oldParent = oldParts.dropLast().joined(separator: "/")
+            let newParent = newParts.dropLast().joined(separator: "/")
+            if oldParent == newParent, let oldName = oldParts.last, let newName = newParts.last,
+               var book = records[oldParent] {
+                if let visit = book.imageVisits?.removeValue(forKey: oldName), book.imageVisits?[newName] == nil {
+                    book.imageVisits?[newName] = visit
+                }
+                if let index = book.imageNames?.firstIndex(of: oldName) { book.imageNames?[index] = newName }
+                if book.currentImage == oldName { book.currentImage = newName }
+                records[oldParent] = book
+            }
+        }
         let prefix = old + "/"
         func destination(_ path: String) -> String? {
             if folder { return path == old ? new : (path.hasPrefix(prefix) ? new + "/" + String(path.dropFirst(prefix.count)) : nil) }
@@ -58,6 +84,39 @@ struct RootReadingHistory: Codable {
             if folderPath == old { self.lastFolder = new.components(separatedBy: "/") }
             else if let target = destination(folderPath) { self.lastFolder = target.components(separatedBy: "/") }
         }
+    }
+
+    mutating func configureImages(_ path: String, names: [String]) {
+        guard var record = records[path] else { return }
+        record.imageNames = names
+        records[path] = record
+    }
+
+    mutating func visitImages(_ path: String, names: [String], current: String, now: Date = Date()) {
+        guard var record = records[path] else { return }
+        var visits = record.imageVisits ?? [:]
+        if ReadingStorage.autoRead, let last = record.imageNames?.last, names.contains(last) {
+            record.status = .read
+        }
+        if let previous = record.currentImage, var visit = visits[previous], visit.status == .reading {
+            visit.status = .read
+            visits[previous] = visit
+        }
+        for name in names {
+            visits[name] = ImageVisit(status: name == current && record.status != .read ? .reading : .read, viewedAt: now)
+        }
+        record.currentImage = current
+        record.imageVisits = visits
+        records[path] = record
+    }
+
+    mutating func markImage(_ path: String, name: String, status: ReadStatus) {
+        var record = records[path] ?? ReadingRecord(relativePath: path)
+        var visits = record.imageVisits ?? [:]
+        visits[name] = ImageVisit(status: status, viewedAt: visits[name]?.viewedAt)
+        record.imageVisits = visits
+        if record.currentImage == name && status != .reading { record.currentImage = nil }
+        records[path] = record
     }
 
     mutating func closedReader() {
@@ -97,12 +156,18 @@ struct RootReadingHistory: Codable {
     mutating func markStatusOnly(_ path: String, status: ReadStatus) {
         var record = records[path] ?? ReadingRecord(relativePath: path)
         record.status = status
+        record.imageDefaultStatus = status
+        record.currentImage = nil
+        record.imageVisits = record.imageVisits?.mapValues { ImageVisit(status: status, viewedAt: $0.viewedAt) }
         records[path] = record
     }
 
     mutating func mark(_ path: String, status: ReadStatus) {
         var record = records[path] ?? ReadingRecord(relativePath: path)
         record.status = status
+        record.imageDefaultStatus = status
+        record.currentImage = nil
+        record.imageVisits = record.imageVisits?.mapValues { ImageVisit(status: status, viewedAt: $0.viewedAt) }
         if status == .unread {
             record.pageIndex = 0
             // Don't immediately reopen a book the user has explicitly reset.
@@ -201,3 +266,4 @@ final class ReadingWriter: @unchecked Sendable {
         queue.async { DispatchQueue.main.async { completion() } }
     }
 }
+

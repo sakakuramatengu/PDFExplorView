@@ -19,6 +19,7 @@ struct PDFReaderView: View {
     let nextName: String?
     let onNext: () -> Void
     let onPage: (Int) -> Void
+    let onImagesViewed: ([Int], Int) -> Void
 
     @AppStorage("pdfexplorview.keepAwake.v1") private var keepAwake = false
     @State private var previousIdle = false
@@ -33,7 +34,7 @@ struct PDFReaderView: View {
     @State private var showNext = false
     @State private var pageText = ""
 
-    init(item: ReaderItem, values: DisplayValues, isFavorite: Bool, favoriteBusy: Bool, onFavorite: @escaping () -> Void, onClose: @escaping () -> Void, nextName: String?, onNext: @escaping () -> Void, onPage: @escaping (Int) -> Void) {
+    init(item: ReaderItem, values: DisplayValues, isFavorite: Bool, favoriteBusy: Bool, onFavorite: @escaping () -> Void, onClose: @escaping () -> Void, nextName: String?, onNext: @escaping () -> Void, onPage: @escaping (Int) -> Void, onImagesViewed: @escaping ([Int], Int) -> Void) {
         self.item = item
         self.values = values
         self.isFavorite = isFavorite
@@ -43,6 +44,7 @@ struct PDFReaderView: View {
         self.nextName = nextName
         self.onNext = onNext
         self.onPage = onPage
+        self.onImagesViewed = onImagesViewed
         _currentPage = State(initialValue: item.initialPage)
         _sliderPage = State(initialValue: Double(item.initialPage + 1))
         _mode = State(initialValue: values.readerMode)
@@ -75,7 +77,10 @@ struct PDFReaderView: View {
                     currentPage = index
                     if !sliding { sliderPage = Double(index + 1) }
                     onPage(index)
-                }, onAdvance: advance, onToggle: { withAnimation { controlsVisible.toggle() } })
+                }, onAdvance: { delta in
+                    if delta > 0 && mode == .spread && currentPage + 1 >= item.pageCount - 1 { showNext = true }
+                    else { advance(delta) }
+                }, onToggle: { withAnimation { controlsVisible.toggle() } }, onViewed: onImagesViewed)
             }
             }
             .id(mode.rawValue + String(rtl))
@@ -482,3 +487,4 @@ struct PDFCanvas: UIViewRepresentable {
         }
     }
 }
+

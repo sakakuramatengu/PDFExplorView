@@ -22,13 +22,17 @@ enum BrowserAssets {
     private static let counts: NSCache<NSString, NSNumber> = {
         let c = NSCache<NSString, NSNumber>(); c.countLimit = 20000; return c
     }()
+    private static let imageCounts: NSCache<NSString, NSNumber> = {
+        let c = NSCache<NSString, NSNumber>(); c.countLimit = 20000; return c
+    }()
+    private static let imageCountQueue = DispatchQueue(label: "BookExView.imageCounts", qos: .utility)
     // PDFKit is reserved for the foreground reader. Thumbnail drawing uses
     // CoreGraphics, with a small bitmap and a single serial worker.
     private static let renderQueue = DispatchQueue(label: "PDFExplorView.thumbnails", qos: .utility)
     private static let countQueue = DispatchQueue(label: "PDFExplorView.counts", qos: .background)
     private static let searchQueue = DispatchQueue(label: "PDFExplorView.search", qos: .utility)
 
-    static func clear() { images.removeAllObjects(); emptyImages.removeAllObjects(); counts.removeAllObjects() }
+    static func clear() { images.removeAllObjects(); emptyImages.removeAllObjects(); counts.removeAllObjects(); imageCounts.removeAllObjects() }
 
     private static func cacheKey(_ url: URL, _ revision: UUID) -> String {
         revision.uuidString + "|" + url.standardizedFileURL.path
@@ -168,6 +172,26 @@ enum BrowserAssets {
         return 0
     }
 
+    static func imagePageCount(entry: FolderEntry, root: FolderAccess, components: [String], revision: UUID) async -> Int? {
+        let key = cacheKey(entry.url, revision) as NSString
+        if let cached = imageCounts.object(forKey: key) { return cached.intValue }
+        let ticket = ScanTicket()
+        return await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Int?, Never>) in
+                imageCountQueue.async {
+                    defer { withExtendedLifetime(root) {} }
+                    guard !ticket.cancelled, let folder = try? checkedURL(root: root, components: components),
+                          let entries = try? children(folder, ticket: ticket, includeSize: false) else {
+                        continuation.resume(returning: nil); return
+                    }
+                    let count = entries.filter { !$0.isFolder && BookFormat.isImage($0.url) }.count
+                    if !ticket.cancelled { imageCounts.setObject(NSNumber(value: count), forKey: key) }
+                    continuation.resume(returning: ticket.cancelled ? nil : count)
+                }
+            }
+        }, onCancel: { ticket.cancel() })
+    }
+
     static func count(entry: FolderEntry, root: FolderAccess, components: [String], revision: UUID) async -> Int? {
         let key = cacheKey(entry.url, revision)
         if let count = counts.object(forKey: key as NSString) { return count.intValue }
@@ -212,3 +236,4 @@ enum BrowserAssets {
         }, onCancel: { ticket.cancel() })
     }
 }
+

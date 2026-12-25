@@ -31,6 +31,8 @@ struct ContentView: View {
                               onClose: { store.closeReader() }, nextName: store.nextVolume(after: item)?.name,
                               onNext: { store.openNextVolume(after: item) }, onPage: { index in
                     store.updatePage(readerID: item.id, pageIndex: index)
+                }, onImagesViewed: { indices, current in
+                    store.updateImageVisits(readerID: item.id, indices: indices, current: current)
                 })
                 .id(item.id)
             } else {
@@ -164,4 +166,5 @@ struct FolderPicker: UIViewControllerRepresentable {
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onResult(nil) }
     }
 }
+
 

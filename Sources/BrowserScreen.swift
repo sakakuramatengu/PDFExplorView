@@ -843,6 +843,7 @@ private struct BrowserCell: View {
     @State private var image: UIImage?
     @State private var count: Int?
     @State private var countFinished = false
+    @State private var imagePageCount: Int?
     @GestureState private var showingName = false
     private var entry: FolderEntry { row.entry }
     private var title: String { isHistory && !(row.record?.parentName.isEmpty ?? true) ? (row.record?.parentName ?? entry.name) : entry.name }
@@ -867,10 +868,23 @@ private struct BrowserCell: View {
         return AssetRequest(url: entry.url, revision: assetRevision, enabled: show)
     }
 
+    private var imageCountRequest: AssetRequest {
+        AssetRequest(url: entry.url, revision: assetRevision,
+                     enabled: assetsActive && !missing && entry.isFolder && (config.status || config.page))
+    }
+
     var body: some View {
         decoratedContent
             .task(id: thumbnailRequest) { await loadThumbnail() }
             .task(id: countRequest) { await loadCount() }
+            .task(id: imageCountRequest) {
+                imagePageCount = nil
+                guard imageCountRequest.enabled else { return }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                guard !Task.isCancelled else { return }
+                let value = await store.imagePageCount(for: entry)
+                if !Task.isCancelled { imagePageCount = value }
+            }
             .accessibilityElement(children: .contain)
     }
 
@@ -1069,6 +1083,15 @@ private struct BrowserCell: View {
     private var folderMetadata: some View {
         if config.count { Text(countLabel).lineLimit(1) }
         if config.folderDate, let date = row.latest { Text(dateText(date)).lineLimit(1) }
+        if (imagePageCount ?? row.record?.imageNames?.count ?? row.record?.pageCount ?? 0) > 0 {
+            HStack(spacing: 4) {
+                if config.status { Text(fileState.title).foregroundStyle(stateColor) }
+                if config.page, let total = imagePageCount ?? row.record?.imageNames?.count ?? row.record?.pageCount, total > 0 {
+                    let position = fileState == .unread ? 0 : min(total, (row.record?.pageIndex ?? 0) + 1)
+                    Text("\(position)/\(total)")
+                }
+            }.lineLimit(1)
+        }
         favoriteParent
     }
 
@@ -1092,7 +1115,7 @@ private struct BrowserCell: View {
     }
 
     private var showPage: Bool {
-        config.page && (row.record?.pageCount ?? 0) > 0 && fileState != .unread
+        config.page && (row.record?.pageCount ?? 0) > 0 && (fileState != .unread || BookFormat.isImage(entry.url))
     }
 
     private var stateColor: Color {
@@ -1168,3 +1191,4 @@ private struct RootManagementScreen: View {
         }
     }
 }
+

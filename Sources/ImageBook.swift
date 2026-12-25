@@ -203,6 +203,7 @@ final class ImageBook: @unchecked Sendable {
 private struct ImagePageView: View {
     let book: ImageBook
     let index: Int
+    var onLoaded: (Int) -> Void = { _ in }
     @State private var image: UIImage?
     @State private var failure: String?
     var body: some View {
@@ -215,7 +216,7 @@ private struct ImagePageView: View {
             let result = await book.load(index)
             guard !Task.isCancelled else { return }
             switch result {
-            case .success(let value): image = value
+            case .success(let value): image = value; onLoaded(index)
             case .failure(let error): failure = error.localizedDescription
             }
         }
@@ -225,6 +226,7 @@ private struct ImagePagePositions: PreferenceKey {
     static var defaultValue: [Int: CGFloat] = [:]
     static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) { value.merge(nextValue(), uniquingKeysWith: { _, new in new }) }
 }
+@MainActor
 struct ImageBookCanvas: View {
     let book: ImageBook
     let page: Int
@@ -235,7 +237,10 @@ struct ImageBookCanvas: View {
     let onPage: (Int) -> Void
     let onAdvance: (Int) -> Void
     let onToggle: () -> Void
+    let onViewed: ([Int], Int) -> Void
     @State private var ready = false
+    @State private var decoded = Set<Int>()
+
     var body: some View {
         GeometryReader { geometry in
             if mode == .vertical {
@@ -243,43 +248,248 @@ struct ImageBookCanvas: View {
                     ScrollView {
                         LazyVStack(spacing: 4) {
                             ForEach(0..<book.count, id: \.self) { i in
-                                ImagePageView(book: book, index: i)
-                                    .frame(minHeight: geometry.size.height * 0.65)
-                                    .id(i)
-                                    .background { GeometryReader { g in Color.clear.preference(key: ImagePagePositions.self, value: [i: g.frame(in: .named("imageScroll")).minY]) } }
+                                ImagePageView(book: book, index: i, onLoaded: { index in
+                                    decoded.insert(index)
+                                    if ready && index == page { onViewed([index], index) }
+                                })
+                                .frame(minHeight: geometry.size.height * 0.65)
+                                .id(i)
+                                .background { GeometryReader { g in Color.clear.preference(key: ImagePagePositions.self, value: [i: g.frame(in: .named("imageScroll")).minY]) } }
                             }
                         }
                     }.coordinateSpace(name: "imageScroll")
                     .onTapGesture { onToggle() }
-                    .task { proxy.scrollTo(page, anchor: .top); try? await Task.sleep(nanoseconds: 350_000_000); ready = true }
-                    .onChange(of: jump) { value in if let value { proxy.scrollTo(value.index, anchor: .top); onPage(value.index) } }
+                    .task {
+                        proxy.scrollTo(page, anchor: .top)
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        guard !Task.isCancelled else { return }
+                        ready = true
+                        if decoded.contains(page) { onViewed([page], page) }
+                    }
+                    .onChange(of: jump) { value in
+                        if let value {
+                            proxy.scrollTo(value.index, anchor: .top)
+                            onPage(value.index)
+                            if decoded.contains(value.index) { onViewed([value.index], value.index) }
+                        }
+                    }
                     .onPreferenceChange(ImagePagePositions.self) { positions in
                         guard ready, let best = positions.min(by: { abs($0.value) < abs($1.value) })?.key, best != page else { return }
                         onPage(best)
+                        if decoded.contains(best) { onViewed([best], best) }
                     }
                 }
             } else {
-                HStack(spacing: 2) {
-                    if mode == .spread && rtl && page + 1 < book.count { ImagePageView(book: book, index: page + 1).id(page + 1) }
-                    ImagePageView(book: book, index: page).id(page)
-                    if mode == .spread && !rtl && page + 1 < book.count { ImagePageView(book: book, index: page + 1).id(page + 1) }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .overlay {
-                        HStack(spacing: 0) {
-                            Color.clear.contentShape(Rectangle()).onTapGesture { onAdvance(rtl ? 1 : -1) }.frame(width: geometry.size.width * 0.3)
-                            Color.clear.contentShape(Rectangle()).onTapGesture { onToggle() }
-                            Color.clear.contentShape(Rectangle()).onTapGesture { onAdvance(rtl ? -1 : 1) }.frame(width: geometry.size.width * 0.3)
-                        }.allowsHitTesting(true)
-                    }
-                    .simultaneousGesture(DragGesture(minimumDistance: 35).onEnded { v in
-                        guard abs(v.translation.width) > abs(v.translation.height) else { return }
-                        let forward = rtl ? v.translation.width > 0 : v.translation.width < 0
-                        if mode == .spread && forward && page + 1 < book.count { onAdvance(2) }
-                        else { onAdvance(forward ? 1 : -1) }
-                    })
-                    .onChange(of: jump) { value in if let value { onPage(value.index) } }
+                ImagePageController(book: book, page: page, spread: mode == .spread,
+                                    rtl: rtl, paperBlack: paperBlack, jump: jump,
+                                    onPage: onPage, onEnd: { onAdvance(1) }, onToggle: onToggle, onViewed: onViewed)
             }
         }.background(paperBlack ? Color.black : Color.white)
+    }
+}
+
+// PDFKit's horizontal mode also uses UIKit's scroll-style page controller.
+// Native interactive swipes follow the finger and cancel without committing.
+private struct ImageSpread: View {
+    let book: ImageBook
+    let index: Int
+    let spread: Bool
+    let rtl: Bool
+    let paperBlack: Bool
+    let onLoaded: (Int) -> Void
+    var body: some View {
+        HStack(spacing: 2) {
+            if spread && rtl && index + 1 < book.count {
+                ImagePageView(book: book, index: index + 1, onLoaded: onLoaded)
+            }
+            ImagePageView(book: book, index: index, onLoaded: onLoaded)
+            if spread && !rtl && index + 1 < book.count {
+                ImagePageView(book: book, index: index + 1, onLoaded: onLoaded)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(paperBlack ? Color.black : Color.white)
+    }
+}
+
+@MainActor
+private final class ImagePageHost: UIHostingController<ImageSpread> {
+    let index: Int
+    var decoded = Set<Int>()
+    init(index: Int, root: ImageSpread) {
+        self.index = index
+        super.init(rootView: root)
+    }
+    @MainActor required dynamic init?(coder aDecoder: NSCoder) { fatalError("init(coder:) is not supported") }
+}
+
+@MainActor
+private struct ImagePageController: UIViewControllerRepresentable {
+    let book: ImageBook
+    let page: Int
+    let spread: Bool
+    let rtl: Bool
+    let paperBlack: Bool
+    let jump: PageJump?
+    let onPage: (Int) -> Void
+    let onEnd: () -> Void
+    let onToggle: () -> Void
+    let onViewed: ([Int], Int) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let controller = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal)
+        controller.view.backgroundColor = paperBlack ? .black : .white
+        controller.dataSource = context.coordinator
+        controller.delegate = context.coordinator
+        context.coordinator.attach(controller)
+        controller.setViewControllers([context.coordinator.host(page)], direction: .forward, animated: false)
+        return controller
+    }
+    func updateUIViewController(_ controller: UIPageViewController, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.request(jump)
+    }
+    static func dismantleUIViewController(_ controller: UIPageViewController, coordinator: Coordinator) {
+        controller.dataSource = nil
+        controller.delegate = nil
+        coordinator.controller = nil
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
+        var parent: ImagePageController
+        weak var controller: UIPageViewController?
+        private var selected: Int
+        private var lastPublished = Set<Int>()
+        private var transitioning = false
+        private var lastJump: UUID?
+        private var pending: PageJump?
+        private var endStart = false
+        private var step: Int { parent.spread ? 2 : 1 }
+        private var atEnd: Bool { selected >= parent.book.count - step }
+
+        init(_ parent: ImagePageController) { self.parent = parent; selected = parent.page }
+
+        func attach(_ viewController: UIPageViewController) {
+            controller = viewController
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+            tap.delegate = self
+            tap.cancelsTouchesInView = false
+            viewController.view.addGestureRecognizer(tap)
+            let end = UIPanGestureRecognizer(target: self, action: #selector(endPanned(_:)))
+            end.delegate = self
+            end.maximumNumberOfTouches = 1
+            end.cancelsTouchesInView = false
+            viewController.view.addGestureRecognizer(end)
+        }
+
+        func host(_ index: Int) -> ImagePageHost {
+            let root = ImageSpread(book: parent.book, index: index, spread: parent.spread,
+                                   rtl: parent.rtl, paperBlack: parent.paperBlack, onLoaded: { _ in })
+            let host = ImagePageHost(index: index, root: root)
+            host.rootView = ImageSpread(book: parent.book, index: index, spread: parent.spread,
+                                       rtl: parent.rtl, paperBlack: parent.paperBlack, onLoaded: { [weak self, weak host] index in
+                guard let self, let host else { return }
+                host.decoded.insert(index)
+                self.publishVisible()
+            })
+            host.view.backgroundColor = parent.paperBlack ? .black : .white
+            return host
+        }
+
+        private func publishVisible() {
+            guard !transitioning, let host = controller?.viewControllers?.first as? ImagePageHost,
+                  host.index == selected, host.decoded.contains(selected) else { return }
+            let visible = Set((selected..<min(parent.book.count, selected + step)).filter { host.decoded.contains($0) })
+            guard visible != lastPublished else { return }
+            lastPublished = visible
+            parent.onViewed(visible.sorted(), selected)
+        }
+
+        private func neighbor(_ viewController: UIViewController, before: Bool) -> UIViewController? {
+            guard let current = viewController as? ImagePageHost else { return nil }
+            let delta = (before == parent.rtl) ? step : -step
+            let raw = current.index + delta
+            guard raw < parent.book.count, !(current.index == 0 && raw < 0) else { return nil }
+            return host(max(0, raw))
+        }
+        func pageViewController(_ pageViewController: UIPageViewController, viewControllerBefore viewController: UIViewController) -> UIViewController? {
+            neighbor(viewController, before: true)
+        }
+        func pageViewController(_ pageViewController: UIPageViewController, viewControllerAfter viewController: UIViewController) -> UIViewController? {
+            neighbor(viewController, before: false)
+        }
+        func pageViewController(_ pageViewController: UIPageViewController, willTransitionTo pendingViewControllers: [UIViewController]) {
+            transitioning = true
+        }
+        func pageViewController(_ pageViewController: UIPageViewController, didFinishAnimating finished: Bool,
+                                previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
+            transitioning = false
+            if completed, let host = pageViewController.viewControllers?.first as? ImagePageHost { commit(host.index) }
+            else { publishVisible() }
+            drain()
+        }
+
+        private func commit(_ index: Int) {
+            if selected != index {
+                selected = index
+                lastPublished = []
+                parent.onPage(index)
+            }
+            publishVisible()
+        }
+
+        func request(_ jump: PageJump?) {
+            guard let jump, jump.id != lastJump else { return }
+            lastJump = jump.id
+            pending = jump
+            drain()
+        }
+        private func drain() {
+            guard !transitioning, let request = pending else { return }
+            pending = nil
+            move(to: request.index)
+        }
+        private func move(to index: Int) {
+            guard !transitioning, let controller else { return }
+            let target = min(max(0, index), parent.book.count - 1)
+            guard target != selected else { return }
+            transitioning = true
+            let forward = (target > selected) != parent.rtl
+            controller.setViewControllers([host(target)], direction: forward ? .forward : .reverse, animated: true) { [weak self] _ in
+                guard let self else { return }
+                self.transitioning = false
+                if let actual = self.controller?.viewControllers?.first as? ImagePageHost { self.commit(actual.index) }
+                self.drain()
+            }
+        }
+        @objc private func tapped(_ tap: UITapGestureRecognizer) {
+            guard !transitioning, let view = controller?.view, view.bounds.width > 0 else { return }
+            let fraction = tap.location(in: view).x / view.bounds.width
+            if fraction >= 0.30 && fraction <= 0.70 { parent.onToggle(); return }
+            let forward = (fraction < 0.30) == parent.rtl
+            if forward && atEnd { parent.onEnd(); return }
+            move(to: selected + (forward ? step : -step))
+        }
+        @objc private func endPanned(_ pan: UIPanGestureRecognizer) {
+            guard let view = controller?.view else { return }
+            if pan.state == .began { endStart = atEnd }
+            if pan.state == .ended {
+                let delta = pan.translation(in: view)
+                if endStart && atEnd && abs(delta.x) > 65 && abs(delta.x) > abs(delta.y) * 1.5 &&
+                    (parent.rtl ? delta.x > 0 : delta.x < 0) { parent.onEnd() }
+                endStart = false
+            } else if pan.state == .cancelled || pan.state == .failed { endStart = false }
+        }
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer is UIPanGestureRecognizer { return atEnd && !transitioning }
+            return !transitioning
+        }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer
+        }
     }
 }
