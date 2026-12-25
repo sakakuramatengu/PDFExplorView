@@ -165,6 +165,15 @@ struct SettingsScreen: View {
                     LabeledContent("閲覧履歴", value: "\(store.viewedRecords.count)件")
                     Button("表紙・冊数キャッシュを更新") { store.reload() }.disabled(store.isBusy || store.rootName == nil)
                 }
+                Section("NAS・PC共有の高速化") {
+                    Toggle("選択中ルートの軽量表示", isOn: Binding(get: { store.lightweightNAS }, set: { store.setLightweightNAS($0) }))
+                        .disabled(store.rootIdentity == nil || store.isBusy)
+                    Text("軽量表示ではフォルダ表紙と未取得の画像ページ数の自動取得を省略します。ファイル表紙は順次取得します。外部で移動・名称変更した書籍の全体追跡は下のボタンで実行できます。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    LabeledContent("直近のフォルダ取得時間", value: store.lastListingMilliseconds.map { "\($0) ms" } ?? "未計測")
+                    Button("外部変更を確認（全体追跡）") { store.refreshExternalChanges() }
+                        .disabled(store.rootIdentity == nil || store.isBusy)
+                }
                 Section("パスワード管理") {
                     NavigationLink {
                         SavedPasswordsScreen(store: store, openFolder: openPasswordFolder, onCount: { passwordCount = $0 })

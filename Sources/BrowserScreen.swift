@@ -596,7 +596,7 @@ struct BrowserScreen: View {
     private func decoratedCell(_ row: BrowserRow, grid: Bool, availableWidth: CGFloat, missing: Bool, favorite: FavoriteRecord?) -> some View {
         let content = BrowserCell(store: store, row: row, config: config, grid: grid, isHistory: isHistory,
                            missing: missing, isFavorite: favorite != nil, assetRevision: store.assetRevision,
-                           assetsActive: isActive && !store.isBusy, availableWidth: availableWidth,
+                           assetsActive: isActive && !store.isBusy, lightweightNAS: store.lightweightNAS, availableWidth: availableWidth,
                            editing: editing?.id == row.id, renameText: $renameText,
                            saveName: { commitRename(row.entry) }, cancelName: { editing = nil }) {
             guard editing == nil else { return }
@@ -834,6 +834,7 @@ private struct BrowserCell: View {
     let isFavorite: Bool
     let assetRevision: UUID
     let assetsActive: Bool
+    let lightweightNAS: Bool
     let availableWidth: CGFloat
     let editing: Bool
     @Binding var renameText: String
@@ -860,7 +861,7 @@ private struct BrowserCell: View {
     private var thumbnailRequest: AssetRequest {
         let show = grid || (!entry.isFolder && config.listThumbnails == true)
         return AssetRequest(url: entry.url, revision: assetRevision,
-                            enabled: assetsActive && !missing && show)
+                            enabled: assetsActive && !missing && show && !(lightweightNAS && entry.isFolder))
     }
 
     private var countRequest: AssetRequest {
@@ -870,7 +871,7 @@ private struct BrowserCell: View {
 
     private var imageCountRequest: AssetRequest {
         AssetRequest(url: entry.url, revision: assetRevision,
-                     enabled: assetsActive && !missing && entry.isFolder && (config.status || config.page))
+                     enabled: assetsActive && !missing && entry.isFolder && (config.status || config.page) && !lightweightNAS)
     }
 
     var body: some View {
@@ -891,7 +892,7 @@ private struct BrowserCell: View {
     private func loadThumbnail() async {
         image = nil
         guard thumbnailRequest.enabled else { return }
-        try? await Task.sleep(nanoseconds: 140_000_000)
+        try? await Task.sleep(nanoseconds: lightweightNAS ? 700_000_000 : 140_000_000)
         guard !Task.isCancelled else { return }
         let result: UIImage? = await store.thumbnail(for: entry)
         if !Task.isCancelled { image = result }
@@ -901,7 +902,7 @@ private struct BrowserCell: View {
         count = nil
         countFinished = false
         guard countRequest.enabled else { return }
-        try? await Task.sleep(nanoseconds: 350_000_000)
+        try? await Task.sleep(nanoseconds: lightweightNAS ? 1_500_000_000 : 350_000_000)
         guard !Task.isCancelled else { return }
         let result: Int? = await store.count(for: entry)
         if !Task.isCancelled {

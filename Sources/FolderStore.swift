@@ -120,6 +120,7 @@ struct RegisteredRoot: Codable, Identifiable {
     let id: String
     var name: String
     var bookmark: Data
+    var lightweightNAS: Bool? = nil
 }
 
 @MainActor
@@ -265,9 +266,48 @@ final class FolderStore: ObservableObject {
     }
 
     private var trackingBusy = false
-    func refreshTracking() {
+    private var lastNASTracking = Date.distantPast
+    private var deferredTracking: Task<Void, Never>?
+    @Published private(set) var lastListingMilliseconds: Int?
+    private var rootAssetRevisions: [String: UUID] = [:]
+
+    var lightweightNAS: Bool {
+        guard let item = registeredRoots.first(where: { $0.id == rootIdentity }) else { return false }
+        if let explicit = item.lightweightNAS { return explicit }
+        let name = item.name.lowercased()
+        let path = root?.url.path.lowercased() ?? ""
+        return name == "pc書籍" || name.contains("nas") || path.contains("smb")
+    }
+    func setLightweightNAS(_ enabled: Bool) {
+        guard let index = registeredRoots.firstIndex(where: { $0.id == rootIdentity }) else { return }
+        registeredRoots[index].lightweightNAS = enabled
+        saveRegisteredRoots()
+        deferredTracking?.cancel()
+        if !enabled { refreshTracking() }
+    }
+    func refreshTracking(force: Bool = false) {
+        if lightweightNAS && !force {
+            deferredTracking?.cancel()
+            guard Date().timeIntervalSince(lastNASTracking) >= 120 else { return }
+            let identity = rootIdentity
+            deferredTracking = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard !Task.isCancelled, let self, self.rootIdentity == identity, !self.isBusy, self.reader == nil else { return }
+                self.runTracking(allowFullScan: false)
+            }
+            return
+        }
+        runTracking(allowFullScan: true)
+    }
+    func refreshExternalChanges() {
+        deferredTracking?.cancel()
+        refreshTracking(force: true)
+        refreshFavorites(force: true)
+    }
+    private func runTracking(allowFullScan: Bool) {
         guard !trackingBusy, !isBusy, reader == nil, let access = root, let identity = rootIdentity else { return }
         trackingBusy = true
+        lastNASTracking = Date()
         let revision = rowsRevision
         let history = readingHistory
         let old = history.trackedFiles ?? []
@@ -281,7 +321,7 @@ final class FolderStore: ObservableObject {
             }
             let direct = LibraryFiles.resolve(tracked, root: access.url, inventory: nil)
             let missing = direct.filter { $0.found == nil }.map { $0.original }
-            let recovered = !missing.isEmpty ? (try? LibraryFiles.scan(access.url)).map { LibraryFiles.resolve(missing, root: access.url, inventory: $0) } ?? [] : []
+            let recovered = allowFullScan && !missing.isEmpty ? (try? LibraryFiles.scan(access.url)).map { LibraryFiles.resolve(missing, root: access.url, inventory: $0) } ?? [] : []
             let lookup = Dictionary(uniqueKeysWithValues: recovered.map { ($0.original.id, $0) })
             let resolved = direct.map { lookup[$0.original.id] ?? $0 }
             DispatchQueue.main.async {
@@ -309,12 +349,13 @@ final class FolderStore: ObservableObject {
                 next.trackedFiles = items
                 self.readingHistory = next
                 self.saveHistory()
-                self.refreshFavorites(force: true)
+                if allowFullScan { self.refreshFavorites(force: true) }
             }
         }
     }
 
     func refreshFavorites(force: Bool = false) {
+        guard !lightweightNAS || force else { return }
         guard force || Date().timeIntervalSince(lastFavoriteRefresh) >= 20 else { return }
         guard !favoritesBusy, reader == nil, let access = root, let identity = rootIdentity, !favorites.isEmpty else { return }
         let snapshot = favorites
@@ -884,17 +925,17 @@ final class FolderStore: ObservableObject {
 
     func thumbnail(for entry: FolderEntry) async -> UIImage? {
         guard let root, let components = relativeComponents(for: entry.url) else { return nil }
-        return await BrowserAssets.thumbnail(entry: entry, root: root, components: components, revision: assetRevision)
+        return await BrowserAssets.thumbnail(entry: entry, root: root, components: components, revision: assetRevision, lightweight: lightweightNAS)
     }
 
     func imagePageCount(for entry: FolderEntry) async -> Int? {
         guard entry.isFolder, let root, let components = relativeComponents(for: entry.url) else { return nil }
-        return await BrowserAssets.imagePageCount(entry: entry, root: root, components: components, revision: assetRevision)
+        return await BrowserAssets.imagePageCount(entry: entry, root: root, components: components, revision: assetRevision, lightweight: lightweightNAS)
     }
 
     func count(for entry: FolderEntry) async -> Int? {
         guard entry.isFolder, let root, let components = relativeComponents(for: entry.url) else { return nil }
-        return await BrowserAssets.count(entry: entry, root: root, components: components, revision: assetRevision)
+        return await BrowserAssets.count(entry: entry, root: root, components: components, revision: assetRevision, lightweight: lightweightNAS)
     }
 
     func search(_ query: String) async -> [FolderEntry] {
@@ -1116,6 +1157,7 @@ final class FolderStore: ObservableObject {
             errorMessage = "以前の読み込みが応答していません。ファイルアプリで接続を確認し、必要ならBookExViewを再起動してください。"
             return nil
         }
+        deferredTracking?.cancel()
         let token = UUID()
         pendingReads[token] = key
         readRequest = token
@@ -1219,7 +1261,11 @@ final class FolderStore: ObservableObject {
         isBusy = false
         switch result {
         case .success(let (access, listed, bookmark)):
+            if let previous = rootIdentity { rootAssetRevisions[previous] = assetRevision }
             root = access
+            deferredTracking?.cancel()
+            lastNASTracking = .distantPast
+            lastListingMilliseconds = nil
             trackingBusy = false
             favoritesBusy = false
             lastFavoriteRefresh = .distantPast
@@ -1228,8 +1274,6 @@ final class FolderStore: ObservableObject {
             inventoryBusy = false
             inventoryError = nil
             forwardPaths.removeAll()
-            BrowserAssets.clear()
-            assetRevision = UUID()
             rootName = access.url.lastPathComponent
             path = [access.url]
             entries = listed
@@ -1244,6 +1288,7 @@ final class FolderStore: ObservableObject {
             UserDefaults.standard.set(registry, forKey: rootRegistryKey)
             UserDefaults.standard.set(identity, forKey: identityKey)
             rootIdentity = identity
+            assetRevision = rootAssetRevisions[identity] ?? UUID()
             requestedRootID = nil
             if let index = registeredRoots.firstIndex(where: { $0.id == identity }) {
                 registeredRoots[index].bookmark = bookmark
@@ -1285,8 +1330,10 @@ final class FolderStore: ObservableObject {
         BrowserAssets.clear()
         assetRevision = UUID()
         load(path)
-        refreshFavorites(force: true)
-        if inventory != nil { refreshInventory() }
+        if !lightweightNAS {
+            refreshFavorites(force: true)
+            if inventory != nil { refreshInventory() }
+        }
     }
 
     func enter(_ entry: FolderEntry) {
@@ -1321,6 +1368,7 @@ final class FolderStore: ObservableObject {
     private func load(_ newPath: [URL], recoverAncestor: Bool = false, refreshTrackingOnLoad: Bool = true) {
         guard let access = root, !newPath.isEmpty,
               let token = beginRead("フォルダ一覧を取得しています…") else { return }
+        let started = Date()
         readIO.async {
             let result = Result { () throws -> ([URL], [FolderEntry]) in
                 try withExtendedLifetime(access) {
@@ -1350,6 +1398,7 @@ final class FolderStore: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard self.finishRead(token) else { return }
+                self.lastListingMilliseconds = Int(Date().timeIntervalSince(started) * 1000)
                 switch result {
                 case .success(let (valid, listed)):
                     self.status = "フォルダ一覧を取得しました。"

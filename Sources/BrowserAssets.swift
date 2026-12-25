@@ -12,8 +12,8 @@ private final class ScanTicket: @unchecked Sendable {
 enum BrowserAssets {
     private static let images: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
-        c.countLimit = 180
-        c.totalCostLimit = 24 * 1024 * 1024
+        c.countLimit = 360
+        c.totalCostLimit = 48 * 1024 * 1024
         return c
     }()
     private static let emptyImages: NSCache<NSString, NSNumber> = {
@@ -25,6 +25,9 @@ enum BrowserAssets {
     private static let imageCounts: NSCache<NSString, NSNumber> = {
         let c = NSCache<NSString, NSNumber>(); c.countLimit = 20000; return c
     }()
+    // One background asset operation at a time in lightweight mode. Foreground
+    // directory and reader requests use the independent user-initiated queue.
+    private static let nasAssetQueue = DispatchQueue(label: "BookExView.nasAssets", qos: .utility)
     private static let imageCountQueue = DispatchQueue(label: "BookExView.imageCounts", qos: .utility)
     // PDFKit is reserved for the foreground reader. Thumbnail drawing uses
     // CoreGraphics, with a small bitmap and a single serial worker.
@@ -49,14 +52,14 @@ enum BrowserAssets {
         return current
     }
 
-    static func thumbnail(entry: FolderEntry, root: FolderAccess, components: [String], revision: UUID) async -> UIImage? {
+    static func thumbnail(entry: FolderEntry, root: FolderAccess, components: [String], revision: UUID, lightweight: Bool = false) async -> UIImage? {
         let key = cacheKey(entry.url, revision)
         if let image = images.object(forKey: key as NSString) { return image }
         if emptyImages.object(forKey: key as NSString) != nil { return nil }
         let ticket = ScanTicket()
         return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { (continuation: CheckedContinuation<UIImage?, Never>) in
-                renderQueue.async {
+                (lightweight ? nasAssetQueue : renderQueue).async {
                     defer { withExtendedLifetime(root) {} }
                     guard !ticket.cancelled else { continuation.resume(returning: nil); return }
                     if let cached = images.object(forKey: key as NSString) { continuation.resume(returning: cached); return }
@@ -75,7 +78,7 @@ enum BrowserAssets {
                     if !ticket.cancelled {
                         if let image, let cg = image.cgImage {
                             images.setObject(image, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
-                        } else { emptyImages.setObject(NSNumber(value: true), forKey: key as NSString) }
+                        } else if !lightweight { emptyImages.setObject(NSNumber(value: true), forKey: key as NSString) }
                     }
                     continuation.resume(returning: ticket.cancelled ? nil : image)
                 }
@@ -172,13 +175,13 @@ enum BrowserAssets {
         return 0
     }
 
-    static func imagePageCount(entry: FolderEntry, root: FolderAccess, components: [String], revision: UUID) async -> Int? {
+    static func imagePageCount(entry: FolderEntry, root: FolderAccess, components: [String], revision: UUID, lightweight: Bool = false) async -> Int? {
         let key = cacheKey(entry.url, revision) as NSString
         if let cached = imageCounts.object(forKey: key) { return cached.intValue }
         let ticket = ScanTicket()
         return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { (continuation: CheckedContinuation<Int?, Never>) in
-                imageCountQueue.async {
+                (lightweight ? nasAssetQueue : imageCountQueue).async {
                     defer { withExtendedLifetime(root) {} }
                     guard !ticket.cancelled, let folder = try? checkedURL(root: root, components: components),
                           let entries = try? children(folder, ticket: ticket, includeSize: false) else {
@@ -192,13 +195,13 @@ enum BrowserAssets {
         }, onCancel: { ticket.cancel() })
     }
 
-    static func count(entry: FolderEntry, root: FolderAccess, components: [String], revision: UUID) async -> Int? {
+    static func count(entry: FolderEntry, root: FolderAccess, components: [String], revision: UUID, lightweight: Bool = false) async -> Int? {
         let key = cacheKey(entry.url, revision)
         if let count = counts.object(forKey: key as NSString) { return count.intValue }
         let ticket = ScanTicket()
         return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { (continuation: CheckedContinuation<Int?, Never>) in
-                countQueue.async {
+                (lightweight ? nasAssetQueue : countQueue).async {
                     defer { withExtendedLifetime(root) {} }
                     guard !ticket.cancelled else { continuation.resume(returning: nil); return }
                     if let cached = counts.object(forKey: key as NSString) { continuation.resume(returning: cached.intValue); return }
