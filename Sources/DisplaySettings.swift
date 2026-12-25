@@ -167,15 +167,7 @@ struct SettingsScreen: View {
                     Button("表紙・冊数キャッシュを更新") { store.reload() }.disabled(store.isBusy || store.rootName == nil)
                 }
                 Section("閲覧高速化") {
-                    Toggle("NAS書籍の一時キャッシュ", isOn: Binding(get: {
-                        UserDefaults.standard.object(forKey: "readerNASCache") as? Bool ?? true
-                    }, set: { UserDefaults.standard.set($0, forKey: "readerNASCache") }))
-                    Picker("先読みページ数", selection: Binding(get: {
-                        UserDefaults.standard.object(forKey: "readerAhead") as? Int ?? 10
-                    }, set: { UserDefaults.standard.set($0, forKey: "readerAhead") })) {
-                        ForEach([0, 3, 5, 10], id: \.self) { Text("\($0)ページ").tag($0) }
-                    }
-                    Text("ZIPは可能な場合に必要なページを直接取得します。一時キャッシュONでは対応するNAS書籍を閲覧中に一時保存します。画像キャッシュは最大64MBを目安に自動調整します。").font(.caption).foregroundStyle(.secondary)
+                    Text("閲覧方式は自動選択します。ZIP・CBZは対応する場合に直接読み込み、PDFは直接閲覧します。必要な圧縮書籍のみ一時保存し、閲覧終了時に削除します。画像は最大64MBを目安に保持し、次の3ページを優先度を抑えて先読みします。").font(.caption).foregroundStyle(.secondary)
                     Button("直近の閲覧計測結果をコピー") {
                         UIPasteboard.general.string = ReaderTiming.shared.report
                     }

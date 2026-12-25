@@ -32,7 +32,7 @@ final class ReaderCacheLease: @unchecked Sendable {
             let total = Int64(values.fileSize ?? 0)
             let free = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
             if let free, Int64(free) < total + 128 * 1024 * 1024 {
-                throw NSError(domain: "BookExView.Cache", code: 1, userInfo: [NSLocalizedDescriptionKey: "一時キャッシュの空き容量が不足しています。設定でNAS一時キャッシュをOFFにすると直接閲覧できます。"])
+                throw NSError(domain: "BookExView.Cache", code: 1, userInfo: [NSLocalizedDescriptionKey: "一時キャッシュの空き容量が不足しています。"])
             }
             guard fm.createFile(atPath: target.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
             let input = try FileHandle(forReadingFrom: actual)

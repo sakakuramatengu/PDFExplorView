@@ -22,6 +22,6 @@ final class ReaderTiming: @unchecked Sendable {
     }
     var report: String {
         lock.lock(); defer { lock.unlock() }
-        return lines.isEmpty ? "未計測" : "Ver3.0.11 閲覧計測（開始からの累積時間）\n" + lines.joined(separator: "\n")
+        return lines.isEmpty ? "未計測" : "Ver3.0.12 閲覧計測（開始からの累積時間）\n" + lines.joined(separator: "\n")
     }
 }

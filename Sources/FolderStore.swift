@@ -1498,8 +1498,9 @@ final class FolderStore: ObservableObject {
     }
 
     private func open(relativePath: String, url: URL, newPath: [URL]?, restoring: Bool, nextVolume: Bool = false, password: String? = nil, savePassword: Bool = false, folderFallback: FolderEntry? = nil, selectedImage: String? = nil) {
-        let useCache = lightweightNAS && (UserDefaults.standard.object(forKey: "readerNASCache") as? Bool ?? true) &&
-            (BookFormat.isArchive(url) || url.pathExtension.lowercased() == "pdf")
+        // Only archives that cannot use the indexed reader need a full temporary copy.
+        // PDF and indexed ZIP/CBZ never start a full-copy job.
+        let useCache = lightweightNAS && BookFormat.isArchive(url)
         guard reader == nil, let access = root,
               let token = beginRead("書籍を読み込んでいます…", timeout: useCache ? 180 : 15) else { return }
         let ticket = ReaderCacheTicket()
@@ -1529,9 +1530,8 @@ final class FolderStore: ObservableObject {
                     }
                     let isDirectory = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
                     ReaderTiming.shared.note(timing, "ファイル情報・フォルダ確認完了")
-                    // Ordinary ZIPs can start from a central-directory index
-                    // without waiting for a full NAS copy. Verify the actual
-                    // initial page before publishing the reader.
+                    // Indexed ZIP/CBZ reads only the requested image data.
+                    // Never compete with the reader by copying the whole archive.
                     if !isDirectory && ["zip", "cbz"].contains(url.pathExtension.lowercased()) {
                         do {
                             let indexed = try ImageBook.openIndexed(url)
@@ -1544,10 +1544,18 @@ final class FolderStore: ObservableObject {
                             ReaderTiming.shared.note(timing, "直接アクセス対象外・従来方式へ切替")
                         }
                     }
-                    let lease = useCache && !isDirectory ? try ReaderCacheLease.copy(url, ticket: ticket) { done, total in
-                        let percent = total > 0 ? " \(Int(Double(done) / Double(total) * 100))%" : ""
-                        self.readStage(token, "一時キャッシュ取得中…\(percent)  \(done / 1048576) MB")
-                    } : nil
+                    var lease: ReaderCacheLease?
+                    if useCache && !isDirectory {
+                        do {
+                            lease = try ReaderCacheLease.copy(url, ticket: ticket) { done, total in
+                                let percent = total > 0 ? " \(Int(Double(done) / Double(total) * 100))%" : ""
+                                self.readStage(token, "一時キャッシュ取得中…\(percent)  \(done / 1048576) MB")
+                            }
+                        } catch {
+                            try ticket.check()
+                            ReaderTiming.shared.note(timing, "一時保存失敗：直接参照へ切替")
+                        }
+                    }
                     try ticket.check()
                     ReaderTiming.shared.note(timing, lease == nil ? "従来方式：直接参照" : "従来方式：全体キャッシュ取得完了")
                     let input = lease?.url ?? url
@@ -1587,14 +1595,6 @@ final class FolderStore: ObservableObject {
                                              initialPage: page, document: document, imageBook: book, access: access, cacheLease: lease)
                     ReaderTiming.shared.note(timing, "閲覧画面表示開始")
                     self.reader = item
-                    if useCache, let book, book.supportsProgressiveCache {
-                        // Wait for the initial page before starting the full copy.
-                        Task {
-                            _ = await book.load(page)
-                            guard self.reader?.id == item.id else { return }
-                            book.startProgressiveCache(access: access)
-                        }
-                    }
                     self.prepareNextBooks(item)
                 case .failure(let error):
                     if let issue = error as? BookError {

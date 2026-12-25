@@ -155,8 +155,6 @@ final class ImageBook: @unchecked Sendable {
     private var indexedZIP: IndexedZIP?
     private let leaseLock = NSLock()
     private var storedLease: ReaderCacheLease?
-    private var copyStarted = false
-    private static let copyQueue = DispatchQueue(label: "BookExView.readerCopy", qos: .utility)
     var count: Int { pages.count }
     private init(url: URL, folder: Bool, pages: [Page], password: String?, usesUnrar: Bool = false, archiveCharset: String? = nil) {
         self.url = url; isFolder = folder; self.pages = pages; self.password = password; self.usesUnrar = usesUnrar; self.archiveCharset = archiveCharset
@@ -182,24 +180,9 @@ final class ImageBook: @unchecked Sendable {
         book.indexedZIP = zip
         return book
     }
-    var supportsProgressiveCache: Bool { indexedZIP != nil }
     var indexedMode: String { indexedZIP?.legacyNames == true ? "ZIP直接アクセス（CP932）" : "ZIP直接アクセス（UTF-8）" }
     var timingID: UUID?
     private var firstPageMeasured = false
-    func startProgressiveCache(access: FolderAccess) {
-        leaseLock.lock()
-        guard indexedZIP != nil, !copyStarted, !lifetime.cancelled else { leaseLock.unlock(); return }
-        copyStarted = true
-        leaseLock.unlock()
-        Self.copyQueue.async {
-            withExtendedLifetime(access) {
-                guard let lease = try? ReaderCacheLease.copy(self.url, ticket: self.lifetime, progress: { _,_ in }) else { return }
-                self.leaseLock.lock()
-                if !self.lifetime.cancelled { self.storedLease = lease }
-                self.leaseLock.unlock()
-            }
-        }
-    }
     private static func openUsingLibarchive(_ url: URL, password: String?, verify: Bool) throws -> ImageBook {
         let folder = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
         let pages: [Page]
@@ -437,12 +420,25 @@ final class ImageBook: @unchecked Sendable {
         return cache
     }()
     private let lifetime = ReaderCacheTicket()
+    private let requestLock = NSLock()
+    private var foregroundRequests = 0
+    private func changeForeground(_ delta: Int) {
+        requestLock.lock(); foregroundRequests += delta; requestLock.unlock()
+    }
+    private var hasForegroundRequests: Bool {
+        requestLock.lock(); defer { requestLock.unlock() }; return foregroundRequests > 0
+    }
     func releasePages() {
         lifetime.cancel()
         pageCache.removeAllObjects()
         cacheLease = nil
     }
-    func load(_ index: Int) async -> Result<UIImage, Error> {
+    func load(_ index: Int, speculative: Bool = false) async -> Result<UIImage, Error> {
+        // A decoded page must not wait behind a slow NAS read.
+        if Task.isCancelled || lifetime.cancelled { return .failure(CancellationError()) }
+        if let cached = pageCache.object(forKey: NSNumber(value: index)) { return .success(cached) }
+        if !speculative { changeForeground(1) }
+        defer { if !speculative { changeForeground(-1) } }
         let ticket = ReaderCacheTicket()
         return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { continuation in
@@ -452,6 +448,7 @@ final class ImageBook: @unchecked Sendable {
                         try self.lifetime.check()
                         let key = NSNumber(value: index)
                         if let cached = self.pageCache.object(forKey: key) { return cached }
+                        if speculative && self.hasForegroundRequests { throw CancellationError() }
                         let image = try autoreleasepool { try self.image(at: index) }
                         try ticket.check()
                         try self.lifetime.check()
@@ -468,16 +465,16 @@ final class ImageBook: @unchecked Sendable {
         }, onCancel: { ticket.cancel() })
     }
     func prefetch(around index: Int) async {
-        // Only prefetch local cached archives or ordinary local image books.
-        // Direct remote reads must not add speculative network load.
+        // Fixed, bounded lookahead. Avoid adding speculative I/O to the
+        // legacy direct reader, which may need a full sequential scan.
         guard cacheLease != nil || indexedZIP != nil else { return }
-        let configured = min(10, max(0, UserDefaults.standard.object(forKey: "readerAhead") as? Int ?? 10))
-        let ahead = cacheLease == nil ? min(3, configured) : configured
-        guard ahead > 0, index + 1 < count else { return }
+        let ahead = 3
+        guard index + 1 < count else { return }
         for i in (index + 1)...min(count - 1, index + ahead) {
             guard !Task.isCancelled, !lifetime.cancelled else { return }
             // Submit one page at a time so foreground requests can interleave.
-            _ = await load(i)
+            let result = await load(i, speculative: true)
+            if case .failure = result { return }
             await Task.yield()
         }
     }
