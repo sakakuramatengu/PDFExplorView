@@ -6,6 +6,9 @@ private struct BrowserRow: Identifiable {
     let record: ReadingRecord?
     let latest: Date?
     var favorite: FavoriteRecord? = nil
+    var matchCount: Int? = nil
+    var filterParent: String? = nil
+    var imageBook = false
     var id: URL { entry.url }
 }
 
@@ -79,7 +82,13 @@ struct BrowserScreen: View {
     @State private var browseType = "all"
     @State private var recursiveSearch = true
     @State private var historySort = "date"
-    private var effectiveFilter: String { isBrowse ? browseStatus + "|" + browseType : filter }
+    @State private var flatFilter = false
+    @State private var inventory: FilterInventory?
+    @State private var inventoryKey = ""
+    @State private var filterLoading = false
+    private var filtering: Bool { isBrowse && !store.excludesRecursiveFilters && (browseStatus != "all" || browseType != "all") }
+    private var filterTaskKey: String { filtering && isActive ? store.currentFolderKey + "|" + store.listingRevision.uuidString + "|" + managementRevision.uuidString : "" }
+    private var effectiveFilter: String { isBrowse ? (filtering ? browseStatus + "|" + browseType + "|" + String(flatFilter) : "all") : filter }
     private var effectiveSort: String { isHistory ? historySort : isFavorites ? favoriteSort : config.sort.rawValue }
     @State private var showListSettings = false
     @State private var showRootManagement = false
@@ -94,7 +103,7 @@ struct BrowserScreen: View {
         if isFavorites { return "favorite/" + rootKey }
         return "browse/" + store.currentFolderKey
     }
-    private var searchKey: String { store.currentFolderKey + "|" + query.trimmingCharacters(in: .whitespacesAndNewlines) + "|" + String(isActive) + "|" + managementRevision.uuidString + "|" + String(recursiveSearch) + "|" + store.listingRevision.uuidString }
+    private var searchKey: String { store.currentFolderKey + "|" + query.trimmingCharacters(in: .whitespacesAndNewlines) + "|" + String(isActive) + "|" + managementRevision.uuidString + "|" + String(recursiveSearch) + "|" + store.listingRevision.uuidString + "|" + String(filtering) }
     private var rows: [BrowserRow] {
         let key = RowsKey(revision: store.rowsRevision, context: contextKey, query: query,
                           filter: effectiveFilter, sort: effectiveSort, searchRevision: searchRevision)
@@ -134,19 +143,65 @@ struct BrowserScreen: View {
                 return ordered(a, b, by: favoriteSort)
             }
         }
+        if filtering { return filteredRows(text) }
         let items = text.isEmpty ? store.entries : recursiveSearch ? results : store.entries.filter { BrowserSearch.matches(text, in: $0.name) }
-        let data = items.map { BrowserRow(entry: $0, record: store.record(for: $0), latest: store.lastViewed(for: $0)) }.filter { row in
-            if row.entry.isFolder { return browseType == "all" || browseType == "folder" }
-            if browseType == "folder" { return false }
-            if browseType == "pdf" && row.entry.url.pathExtension.lowercased() != "pdf" { return false }
-            if browseType == "archive" && !BookFormat.isArchive(row.entry.url) { return false }
-            if browseType == "image" && !BookFormat.isImage(row.entry.url) { return false }
-            let status = row.record?.status ?? .unread
-            return browseStatus == "all" || (browseStatus == "read" && status == .read) ||
-                (browseStatus == "reading" && status == .reading) || (browseStatus == "unread" && status == .unread)
-        }
+        let data = items.map { BrowserRow(entry: $0, record: store.record(for: $0), latest: store.lastViewed(for: $0)) }
         if (text.isEmpty || !recursiveSearch) && config.sort == .name { return data }
         return data.sorted { ordered($0, $1, by: config.sort.rawValue) }
+    }
+
+    private func filteredRows(_ text: String) -> [BrowserRow] {
+        guard inventoryKey == filterTaskKey, let inventory, let current = store.path.last else { return [] }
+        let base = current.standardizedFileURL.path
+        let root = store.path.first?.standardizedFileURL.path
+        var folders: [String: FolderEntry] = [:]
+        for entry in inventory.entries where entry.isFolder { folders[entry.url.standardizedFileURL.path] = entry }
+        var seenImages = Set<String>()
+        var matched: [BrowserRow] = []
+        var counts: [String: Int] = [:]
+        var direct: [BrowserRow] = []
+        for file in inventory.entries where !file.isFolder {
+            let parent = file.url.deletingLastPathComponent()
+            let parentPath = parent.standardizedFileURL.path
+            let image = BookFormat.isImage(file.url)
+            let grouped = image && parentPath != root && parentPath != base
+            let entry = grouped ? (folders[parentPath] ?? FolderEntry(url: parent, isFolder: true)) : file
+            if browseType == "pdf" && file.url.pathExtension.lowercased() != "pdf" { continue }
+            if browseType == "archive" && !BookFormat.isArchive(file.url) { continue }
+            if browseType == "image" && !image { continue }
+            let relative = store.relativePath(for: entry) ?? entry.name
+            guard BrowserSearch.matches(text, in: relative + " " + file.name) else { continue }
+            let record = image && parentPath != root ? store.record(for: FolderEntry(url: parent, isFolder: true)) : store.record(for: entry)
+            let status = record?.status ?? .unread
+            if browseStatus == "read" && status != .read { continue }
+            if browseStatus == "reading" && status != .reading { continue }
+            if browseStatus == "unread" && status != .unread { continue }
+            if grouped && !seenImages.insert(parentPath).inserted { continue }
+            let parentLabel = (relative as NSString).deletingLastPathComponent
+            let row = BrowserRow(entry: entry, record: record, latest: store.lastViewed(for: entry), filterParent: parentLabel.isEmpty ? "ルート直下" : parentLabel, imageBook: grouped)
+            matched.append(row)
+            var ancestor = entry.url.deletingLastPathComponent().standardizedFileURL
+            if grouped { ancestor = entry.url.standardizedFileURL }
+            if !grouped && ancestor.path == base { direct.append(row) }
+            while ancestor.path.hasPrefix(base + "/") {
+                counts[ancestor.path, default: 0] += 1
+                ancestor = ancestor.deletingLastPathComponent()
+            }
+        }
+        var result: [BrowserRow]
+        if flatFilter && browseType != "folder" {
+            result = matched
+        } else {
+            result = flatFilter ? [] : (browseType == "folder" ? [] : direct)
+            for (path, count) in counts {
+                guard let entry = folders[path] else { continue }
+                if !flatFilter && entry.url.deletingLastPathComponent().standardizedFileURL.path != base { continue }
+                let relative = store.relativePath(for: entry) ?? entry.name
+                let parent = (relative as NSString).deletingLastPathComponent
+                result.append(BrowserRow(entry: entry, record: store.record(for: entry), latest: store.lastViewed(for: entry), matchCount: count, filterParent: flatFilter ? (parent.isEmpty ? "ルート直下" : parent) : nil))
+            }
+        }
+        return result.sorted { ordered($0, $1, by: config.sort.rawValue) }
     }
 
     private func ordered(_ a: BrowserRow, _ b: BrowserRow, by sort: String) -> Bool {
@@ -211,6 +266,7 @@ struct BrowserScreen: View {
                     }.padding(8)
                 }
                 if isBrowse { browseFilters }
+                if filtering { filterModeBar }
                 if isHistory {
                     Picker("閲覧状態", selection: $filter) {
                         Text("すべて").tag("all")
@@ -244,7 +300,7 @@ struct BrowserScreen: View {
                 RootManagementScreen(store: store)
             }
             .onChange(of: store.rootIdentity) { _ in
-                if isBrowse { query = "" }
+                if isBrowse { query = ""; browseStatus = "all"; browseType = "all"; flatFilter = false }
                 cachedRows.key = nil
                 cachedRows.visibleAnchor = nil
                 results = []
@@ -297,12 +353,14 @@ struct BrowserScreen: View {
             .onChange(of: query) { _ in editing = nil; selected.removeAll() }
             .onChange(of: effectiveFilter) { _ in selected.removeAll(); editing = nil; resetPosition() }
             .onChange(of: effectiveSort) { _ in resetPosition() }
+            .onChange(of: flatFilter) { _ in selected.removeAll(); resetPosition() }
             .onChange(of: recursiveSearch) { _ in selected.removeAll(); cachedRows.key = nil; searchRevision = UUID(); resetPosition() }
             .onDisappear { ScrollAnchors.shared.flush() }
             .onChange(of: isActive) { active in
                 if active { resetPosition() } else { editing = nil; dragMove = nil; ScrollAnchors.shared.flush() }
             }
             .task(id: searchKey) { await updateSearch() }
+            .task(id: filterTaskKey) { await updateFilterInventory() }
         }
     }
 
@@ -321,7 +379,7 @@ struct BrowserScreen: View {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         results = []
         searchRevision = UUID()
-        if q.isEmpty || !recursiveSearch { searching = false; return }
+        if q.isEmpty || !recursiveSearch || filtering { searching = false; return }
         searching = true
         try? await Task.sleep(nanoseconds: 250_000_000)
         guard !Task.isCancelled else { return }
@@ -330,6 +388,41 @@ struct BrowserScreen: View {
         results = found
         searchRevision = UUID()
         searching = false
+    }
+
+    private func updateFilterInventory() async {
+        let key = filterTaskKey
+        inventory = nil
+        inventoryKey = ""
+        searchRevision = UUID()
+        filterLoading = !key.isEmpty
+        guard !key.isEmpty else { return }
+        let found = await store.filterInventory()
+        guard !Task.isCancelled, filterTaskKey == key else { return }
+        inventory = found
+        inventoryKey = key
+        filterLoading = false
+        searchRevision = UUID()
+        resetPosition()
+    }
+
+    private var filterModeBar: some View {
+        VStack(spacing: 4) {
+            Picker("絞り込み表示", selection: $flatFilter) {
+                Text("フォルダ階層").tag(false)
+                Text("書籍一覧").tag(true)
+            }.pickerStyle(.segmented)
+            if filterLoading {
+                HStack {
+                    ProgressView().scaleEffect(0.7)
+                    Text("配下を確認中…")
+                    Spacer()
+                    Button("キャンセル") { browseStatus = "all"; browseType = "all" }
+                }.font(.caption)
+            } else if inventory?.incomplete == true {
+                Text("一部のフォルダを確認できませんでした。結果は不完全です。").font(.caption).foregroundStyle(.orange)
+            }
+        }.padding(.horizontal, 12).padding(.bottom, 6)
     }
 
     private var header: some View {
@@ -388,6 +481,7 @@ struct BrowserScreen: View {
 
     private var browseFilters: some View {
         HStack {
+            if !store.excludesRecursiveFilters {
             Menu {
                 Picker("閲覧状態", selection: $browseStatus) {
                     Text("すべて").tag("all")
@@ -411,12 +505,15 @@ struct BrowserScreen: View {
                 Label(["all":"全種類","folder":"フォルダ","pdf":"PDF","archive":"圧縮書籍","image":"画像"][browseType] ?? "全種類", systemImage: "doc")
             }
             Spacer()
+            }
+            if !filtering {
             Menu {
                 Button("現在のフォルダのみ") { recursiveSearch = false }
                 Button("サブフォルダを含む") { recursiveSearch = true }
             } label: { Label(recursiveSearch ? "配下検索" : "直下検索", systemImage: "magnifyingglass") }
-            if browseStatus != "all" || browseType != "all" {
-                Button { browseStatus = "all"; browseType = "all" } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("絞り込み解除")
+            }
+            if filtering {
+                Button { browseStatus = "all"; browseType = "all"; flatFilter = false } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("絞り込み解除")
             }
         }.font(.caption).padding(.horizontal, 12).padding(.bottom, 6)
     }
@@ -825,8 +922,10 @@ struct BrowserScreen: View {
         guard !isFavorites || !store.favoritesBusy else { return }
         if let record = row.record, isHistory {
             store.openHistory(record.relativePath)
+        } else if row.imageBook {
+            store.openPDF(row.entry)
         } else if row.entry.isFolder {
-            query = ""
+            if !filtering { query = "" }
             store.enter(row.entry)
         } else { store.openPDF(row.entry) }
     }
@@ -937,13 +1036,13 @@ private struct BrowserCell: View {
     }
 
     private var countRequest: AssetRequest {
-        let show = assetsActive && !missing && config.count && entry.isFolder
+        let show = assetsActive && !missing && config.count && entry.isFolder && row.matchCount == nil
         return AssetRequest(url: entry.url, revision: assetRevision, enabled: show)
     }
 
     private var imageCountRequest: AssetRequest {
         AssetRequest(url: entry.url, revision: assetRevision,
-                     enabled: assetsActive && !missing && entry.isFolder && (config.status || config.page) && !lightweightNAS)
+                     enabled: assetsActive && !missing && entry.isFolder && row.matchCount == nil && (config.status || config.page) && !lightweightNAS)
     }
 
     var body: some View {
@@ -1150,7 +1249,8 @@ private struct BrowserCell: View {
 
     @ViewBuilder
     private var folderMetadata: some View {
-        if config.count { Text(countLabel).lineLimit(1) }
+        if let count = row.matchCount { Text("該当：\(count)冊").lineLimit(1) }
+        else if config.count { Text(countLabel).lineLimit(1) }
         if config.folderDate, let date = row.latest { Text(dateText(date)).lineLimit(1) }
         if (imagePageCount ?? row.record?.imageNames?.count ?? row.record?.pageCount ?? 0) > 0 {
             HStack(spacing: 4) {
@@ -1166,6 +1266,7 @@ private struct BrowserCell: View {
 
     @ViewBuilder
     private var favoriteParent: some View {
+        if let parent = row.filterParent { Text(parent).lineLimit(2) }
         if let favorite = row.favorite, !favorite.parentName.isEmpty {
             Text(favorite.parentName).lineLimit(1)
         }

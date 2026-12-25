@@ -939,6 +939,19 @@ final class FolderStore: ObservableObject {
         return await BrowserAssets.count(entry: entry, root: root, components: components, revision: assetRevision, lightweight: lightweightNAS)
     }
 
+    var excludesRecursiveFilters: Bool {
+        let name = rootName?.lowercased() ?? ""
+        let location = root?.url.path.lowercased() ?? ""
+        return lightweightNAS || name == "pc書籍" || name.contains("nas") || location.contains("smb")
+    }
+
+    func filterInventory() async -> FilterInventory {
+        guard !excludesRecursiveFilters, let root, let folder = path.last else {
+            return FilterInventory(entries: [], incomplete: true)
+        }
+        return await BrowserAssets.filterInventory(root: root, folder: folder)
+    }
+
     func search(_ query: String) async -> [FolderEntry] {
         guard let root, let folder = path.last else { return [] }
         return await BrowserAssets.search(query: query, root: root, folder: folder)

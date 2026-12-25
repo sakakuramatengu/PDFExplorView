@@ -215,6 +215,29 @@ enum BrowserAssets {
         }, onCancel: { ticket.cancel() })
     }
 
+    static func filterInventory(root: FolderAccess, folder: URL) async -> FilterInventory {
+        let ticket = ScanTicket()
+        return await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { (continuation: CheckedContinuation<FilterInventory, Never>) in
+                searchQueue.async {
+                    var result: [FolderEntry] = []
+                    var incomplete = false
+                    withExtendedLifetime(root) {
+                        var pending = [folder]
+                        while let next = pending.popLast(), !ticket.cancelled {
+                            do {
+                                let items = try autoreleasepool { try children(next, ticket: ticket, includeSize: true) }
+                                result.append(contentsOf: items)
+                                pending.append(contentsOf: items.filter { $0.isFolder }.map { $0.url })
+                            } catch { incomplete = true }
+                        }
+                    }
+                    continuation.resume(returning: FilterInventory(entries: ticket.cancelled ? [] : result, incomplete: incomplete || ticket.cancelled))
+                }
+            }
+        }, onCancel: { ticket.cancel() })
+    }
+
     static func search(query: String, root: FolderAccess, folder: URL) async -> [FolderEntry] {
         let ticket = ScanTicket()
         return await withTaskCancellationHandler(operation: {
