@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import UIKit
 import ImageIO
 import Security
@@ -150,9 +151,10 @@ final class ImageBook: @unchecked Sendable {
     let pages: [Page]
     private let password: String?
     private let usesUnrar: Bool
+    private let archiveCharset: String?
     var count: Int { pages.count }
-    private init(url: URL, folder: Bool, pages: [Page], password: String?, usesUnrar: Bool = false) {
-        self.url = url; isFolder = folder; self.pages = pages; self.password = password; self.usesUnrar = usesUnrar
+    private init(url: URL, folder: Bool, pages: [Page], password: String?, usesUnrar: Bool = false, archiveCharset: String? = nil) {
+        self.url = url; isFolder = folder; self.pages = pages; self.password = password; self.usesUnrar = usesUnrar; self.archiveCharset = archiveCharset
     }
     static func open(_ url: URL, password: String?, verify: Bool = true) throws -> ImageBook {
         let isRAR = ["rar", "cbr"].contains(url.pathExtension.lowercased())
@@ -170,6 +172,7 @@ final class ImageBook: @unchecked Sendable {
     private static func openUsingLibarchive(_ url: URL, password: String?, verify: Bool) throws -> ImageBook {
         let folder = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
         let pages: [Page]
+        var selectedCharset: String?
         if folder {
             pages = try FileReader.coordinated(url) { actual in
                 try FileManager.default.contentsOfDirectory(at: actual, includingPropertiesForKeys: [.isRegularFileKey,.isSymbolicLinkKey], options: [.skipsHiddenFiles]).compactMap { file in
@@ -181,9 +184,12 @@ final class ImageBook: @unchecked Sendable {
         } else if BookFormat.isImage(url) {
             pages = [Page(name: url.lastPathComponent, index: 0, url: url)]
         } else if BookFormat.isArchive(url) {
-            pages = try FileReader.coordinated(url) { actual in
-                try withArchive(actual, password: password) { a in
+            let isZIP = ["zip", "cbz"].contains(url.pathExtension.lowercased())
+            let scanned = try FileReader.coordinated(url) { actual -> ([Page], String?) in
+                func scan(_ charset: String?) throws -> ([Page], Int) {
+                    try withArchive(actual, password: password, charset: charset) { a in
                     var result: [Page] = []
+                    var unnamed = 0
                     var entry: OpaquePointer?
                     var index = 0
                     while true {
@@ -194,27 +200,44 @@ final class ImageBook: @unchecked Sendable {
                             if ["rar","cbr"].contains(url.pathExtension.lowercased()) { throw BookError.unsupportedEncryption }
                             if password == nil { throw BookError.password }
                         }
-                        if archive_entry_filetype(entry) == 0o100000,
-                           let raw = archive_entry_pathname_utf8(entry) ?? archive_entry_pathname(entry) {
-                            let name = String(cString: raw)
-                            let parts = name.split(separator: "/")
-                            if !parts.contains(where: { $0.hasPrefix(".") || $0 == "__MACOSX" }), BookFormat.isImage(URL(fileURLWithPath: name)) {
-                                result.append(Page(name: name, index: index, url: nil))
-                            }
+                        if archive_entry_filetype(entry) == 0o100000 {
+                            if let name = archiveName(entry) {
+                                let normalized = name.replacingOccurrences(of: "\\", with: "/")
+                                let parts = normalized.split(separator: "/")
+                                if !parts.contains(where: { $0.hasPrefix(".") || $0 == "__MACOSX" }), BookFormat.isImage(URL(fileURLWithPath: normalized)) {
+                                    result.append(Page(name: normalized, index: index, url: nil))
+                                }
+                            } else { unnamed += 1 }
                         }
                         index += 1
                         guard index <= 50000, result.count <= 10000 else { throw BookError.tooLarge }
                     }
-                    return result
+                    return (result, unnamed)
+                    }
                 }
+                let initial = try scan(nil)
+                // Preserve UTF-8 and libarchive's normal ZIP handling first.
+                // Retry legacy Windows names only if the normal scan lost names
+                // or did not find any images. Keep the same header indices.
+                if isZIP && (initial.1 > 0 || initial.0.isEmpty) {
+                    let legacy = try scan("CP932")
+                    if legacy.1 < initial.1 || (initial.0.isEmpty && !legacy.0.isEmpty) {
+                        guard legacy.1 == 0 else { throw BookError.unreadable }
+                        return (legacy.0, "CP932")
+                    }
+                    if initial.1 > 0 { throw BookError.unreadable }
+                }
+                return (initial.0, nil)
             }
+            pages = scanned.0
+            selectedCharset = scanned.1
         } else { throw BookError.unreadable }
         guard !pages.isEmpty else { throw BookError.noImages }
         let ordered = pages.sorted { a,b in
             let c = a.name.localizedStandardCompare(b.name)
             return c == .orderedSame ? a.index < b.index : c == .orderedAscending
         }
-        let book = ImageBook(url: url, folder: folder, pages: ordered, password: password)
+        let book = ImageBook(url: url, folder: folder, pages: ordered, password: password, archiveCharset: selectedCharset)
         if verify { _ = try book.image(at: 0, maxPixel: 300) }
         return book
     }
@@ -290,13 +313,35 @@ final class ImageBook: @unchecked Sendable {
         if msg.contains("passphrase") || msg.contains("password") || msg.contains("decrypt") { return .password }
         return .unreadable
     }
-    private static func withArchive<T>(_ url: URL, password: String?, _ work: (OpaquePointer) throws -> T) throws -> T {
+    private static func archiveName(_ entry: OpaquePointer) -> String? {
+        if let raw = archive_entry_pathname_utf8(entry), let name = String(validatingUTF8: raw) { return name }
+        guard let raw = archive_entry_pathname(entry) else { return nil }
+        if let name = String(validatingUTF8: raw) { return name }
+        let bytes = Data(bytes: raw, count: strlen(raw))
+        return String(data: bytes, encoding: .shiftJIS)
+    }
+    private static func withArchive<T>(_ url: URL, password: String?, charset: String? = nil, _ work: (OpaquePointer) throws -> T) throws -> T {
+        // libarchive converts header names using the current C locale. Use a
+        // UTF-8 locale for this synchronous operation only, never setlocale()
+        // globally: thumbnail and reader operations can run concurrently.
+        let locale = newlocale(Int32(LC_CTYPE_MASK), "en_US.UTF-8", nil)
+            ?? newlocale(Int32(LC_CTYPE_MASK), "UTF-8", nil)
+        let previous = locale.flatMap { uselocale($0) }
+        defer {
+            if let locale {
+                if let previous { _ = uselocale(previous) }
+                freelocale(locale)
+            }
+        }
         guard let a = archive_read_new() else { throw BookError.unreadable }
         defer { archive_read_free(a) }
         archive_read_support_filter_none(a)
         archive_read_support_format_zip(a)
         archive_read_support_format_rar(a)
         archive_read_support_format_rar5(a)
+        if let charset {
+            guard archive_read_set_format_option(a, "zip", "hdrcharset", charset) == ARCHIVE_OK else { throw BookError.unreadable }
+        }
         if let password { archive_read_add_passphrase(a, password) }
         guard archive_read_open_filename(a, url.path, 65536) == ARCHIVE_OK else { throw archiveError(a) }
         return try work(a)
@@ -317,7 +362,7 @@ final class ImageBook: @unchecked Sendable {
             source = CGImageSourceCreateWithData(data as CFData, nil)
         } else {
             let data = try FileReader.coordinated(url) { actual in
-                try Self.withArchive(actual, password: password) { a in
+                try Self.withArchive(actual, password: password, charset: archiveCharset) { a in
                     var entry: OpaquePointer?
                     for _ in 0...page.index {
                         let code = archive_read_next_header(a, &entry)
