@@ -168,6 +168,8 @@ struct SettingsScreen: View {
                     }
                 }
                 Section("データ管理") {
+                    NavigationLink("閲覧履歴管理・日別月別集計") { HistoryManagementScreen(store: store) }
+                    NavigationLink("CSV出力・キャッシュ管理") { CSVCacheScreen(store: store) }
                     NavigationLink("バックアップ・復元") {
                         BookBackupScreen(store: store, settings: settings)
                     }

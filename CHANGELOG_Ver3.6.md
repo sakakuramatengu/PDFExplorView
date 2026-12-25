@@ -1,0 +1,2 @@
+# Ver3.6 (build 38)
+Combined 3.4–3.6. History hide/reset separate, daily/monthly unique books, legacy last-date only, CSV current local root only, cache disk size/clear, reader auto orientation, cover single, bookmarks, thumbnails, brightness restore, rotation, image trim and zoom. Existing vertical scrolling retained in portrait if selected. PDF crop and explicit zoom retention, automatic landscape-page detection and adaptive spread pairing are not implemented in this build; existing PDFKit behavior retained. No build.yml change. Real device testing pending.

@@ -33,7 +33,7 @@ struct ContentView: View {
                     store.updatePage(readerID: item.id, pageIndex: index)
                 }, onImagesViewed: { indices, current in
                     store.updateImageVisits(readerID: item.id, indices: indices, current: current)
-                })
+                }, savedBookmarks: store.bookmarks(for: item.relativePath), onBookmarks: { store.saveBookmarks($0, for: item.relativePath) })
                 .id(item.id)
             } else {
                 TabView(selection: $selectedTab) {

@@ -1045,7 +1045,7 @@ final class FolderStore: ObservableObject {
 
     var viewedRecords: [ReadingRecord] {
         if let viewedCache { return viewedCache }
-        let records = readingHistory.records.values.filter { $0.viewedAt != nil }.sorted {
+        let records = readingHistory.records.values.filter { $0.viewedAt != nil && $0.historyHidden != true }.sorted {
             ($0.viewedAt ?? .distantPast) > ($1.viewedAt ?? .distantPast)
         }
         viewedCache = records
@@ -1059,6 +1059,98 @@ final class FolderStore: ObservableObject {
         guard full.count > base.count, Array(full.prefix(base.count)) == base else { return nil }
         let relative = full.dropFirst(base.count).joined(separator: "/")
         return RelativePDFPath.components(relative) == nil ? nil : relative
+    }
+
+    func changeHistory(_ paths: Set<String>, reset: Bool) {
+        guard !isBusy, reader == nil else { return }
+        var history = readingHistory
+        for path in paths {
+            guard var record = history.records[path] else { continue }
+            record.historyHidden = true
+            if reset {
+                record.status = .unread
+                record.pageIndex = 0
+                record.imageVisits = nil
+                record.imageDefaultStatus = .unread
+                record.currentImage = nil
+                if history.lastOpened == path { history.lastOpened = nil; history.closedReader() }
+            }
+            history.records[path] = record
+        }
+        readingHistory = history
+        saveHistory()
+    }
+
+    func bookmarks(for path: String) -> [PageBookmark] { readingHistory.records[path]?.bookmarks ?? [] }
+    func saveBookmarks(_ values: [PageBookmark], for path: String) {
+        guard reader?.relativePath == path, var record = readingHistory.records[path] else { return }
+        record.bookmarks = values
+        readingHistory.records[path] = record
+        saveHistory()
+    }
+
+    func readingCounts(monthly: Bool) -> [(String, Int)] {
+        var counts: [String: Int] = [:]
+        for record in readingHistory.records.values {
+            var days = record.readingDays ?? []
+            if let date = record.viewedAt { days.insert(ReadingDay.key(date)) }
+            let periods = Set(days.map { monthly ? String($0.prefix(7)) : $0 })
+            for period in periods { counts[period, default: 0] += 1 }
+        }
+        return counts.sorted { $0.key > $1.key }.map { ($0.key, $0.value) }
+    }
+
+    var canClearReaderCaches: Bool { !isBusy && reader == nil && pendingReads.isEmpty }
+    func clearReaderCaches() {
+        guard canClearReaderCaches else { return }
+        BrowserAssets.clear()
+        assetRevision = UUID()
+        ReaderCacheLease.sweepAtLaunch()
+    }
+
+    func csvData(_ kind: String) async throws -> Data {
+        guard !excludesRecursiveFilters, let access = root, let identity = rootIdentity else { throw FolderError.invalidPath }
+        let history = readingHistory
+        let name = rootName ?? ""
+        let scanned: LibraryInventory
+        if kind == "library" || kind == "status" || kind == "folders" {
+            scanned = try await withCheckedThrowingContinuation { continuation in
+                inventoryIO.async { continuation.resume(with: Result { try LibraryFiles.scan(access.url) }) }
+            }
+            guard !scanned.incomplete, rootIdentity == identity else { throw FolderError.noResult }
+        } else { scanned = LibraryInventory() }
+        var rows: [[String]] = []
+        let date = ISO8601DateFormatter()
+        if kind == "favorites" {
+            rows = [["ルート","相対パス","種類","登録日時"]]
+            for item in history.favorites ?? [] { rows.append([name,item.relativePath,item.isFolder ? "フォルダ" : "書籍",date.string(from: item.addedAt)]) }
+        } else if kind == "folders" {
+            rows = [["ルート","フォルダ","総冊数","既読","閲覧中","未読"]]
+            var totals: [String: ReadingTotals] = ["": ReadingTotals()]
+            for entry in Self.bookEntries(scanned.entries, root: access.url) {
+                guard let path = LibraryFiles.relative(entry.url, root: access.url) else { continue }
+                var parts = path.components(separatedBy: "/")
+                if !entry.isFolder { parts.removeLast() }
+                let state = history.records[path]?.status ?? .unread
+                totals["", default: ReadingTotals()].add(state)
+                while !parts.isEmpty { totals[parts.joined(separator: "/"), default: ReadingTotals()].add(state); parts.removeLast() }
+            }
+            for (path,t) in totals.sorted(by: { $0.key < $1.key }) { rows.append([name,path,String(t.total),String(t.read),String(t.reading),String(t.unread)]) }
+        } else {
+            rows = [["ルート","ファイル名","フォルダ","種類","容量(バイト)","状態","ページ","総ページ","進捗(%)","最終閲覧日時"]]
+            var books: [(String, Int?, Bool)] = []
+            if kind == "history" { books = history.records.values.filter { $0.viewedAt != nil && $0.historyHidden != true }.map { ($0.relativePath,nil,$0.imageNames != nil) } }
+            else { books = Self.bookEntries(scanned.entries, root: access.url).compactMap { entry in LibraryFiles.relative(entry.url, root: access.url).map { ($0,entry.byteSize,entry.isFolder) } } }
+            for (path,bytes,folder) in books.sorted(by: { $0.0 < $1.0 }) {
+                let rec = history.records[path]
+                let state = rec?.status ?? .unread
+                let total = rec?.pageCount ?? 0
+                let position = state == .unread || total == 0 ? 0 : (rec?.pageIndex ?? 0) + 1
+                let progress = state == .read ? 100 : PageProgress.percent(position: position, total: total)
+                rows.append([name,(path as NSString).lastPathComponent,(path as NSString).deletingLastPathComponent,folder ? "画像フォルダ" : (path as NSString).pathExtension,bytes.map { String($0) } ?? "",state.title,String(position),String(total),String(progress),rec?.viewedAt.map { date.string(from: $0) } ?? ""])
+            }
+        }
+        return CSVExport.encode(rows)
     }
 
     func record(for entry: FolderEntry) -> ReadingRecord? {

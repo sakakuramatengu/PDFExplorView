@@ -57,7 +57,15 @@ struct BookBackupPayload: Codable {
         for root in incoming.roots where !result.roots.contains(where: { $0.id == root.id }) { result.roots.append(root) }
         for (id, imported) in incoming.archive.roots {
             guard var existing = result.archive.roots[id] else { result.archive.roots[id] = imported; continue }
-            existing.records.merge(imported.records) { current, _ in current }
+            existing.records.merge(imported.records) { current, incoming in
+                var result = current
+                result.readingDays = (current.readingDays ?? []).union(incoming.readingDays ?? [])
+                var marks = current.bookmarks ?? []
+                let ids = Set(marks.map(\.id))
+                marks.append(contentsOf: (incoming.bookmarks ?? []).filter { !ids.contains($0.id) })
+                result.bookmarks = marks
+                return result
+            }
             func union(_ a: [FavoriteRecord]?, _ b: [FavoriteRecord]?) -> [FavoriteRecord] {
                 var rows = a ?? []
                 var paths = Set(rows.map(\.relativePath))

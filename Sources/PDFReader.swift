@@ -20,6 +20,8 @@ struct PDFReaderView: View {
     let onNext: () -> Void
     let onPage: (Int) -> Void
     let onImagesViewed: ([Int], Int) -> Void
+    let savedBookmarks: [PageBookmark]
+    let onBookmarks: ([PageBookmark]) -> Void
 
     @AppStorage("pdfexplorview.keepAwake.v1") private var keepAwake = false
     @State private var previousIdle = false
@@ -33,8 +35,18 @@ struct PDFReaderView: View {
     @State private var showJump = false
     @State private var showNext = false
     @State private var previousJumpPage: Int?
+    @State private var automaticLayout = true
+    @State private var landscape = false
+    @State private var showBookmarks = false
+    @State private var showThumbnails = false
+    @State private var showBrightness = false
+    @State private var brightness: Double = 0.5
+    @State private var originalBrightness: CGFloat?
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var imageOptions = ReaderImageOptions()
+    @State private var pdfRotation = 0
 
-    init(item: ReaderItem, values: DisplayValues, isFavorite: Bool, favoriteBusy: Bool, onFavorite: @escaping () -> Void, onClose: @escaping () -> Void, nextName: String?, onNext: @escaping () -> Void, onPage: @escaping (Int) -> Void, onImagesViewed: @escaping ([Int], Int) -> Void) {
+    init(item: ReaderItem, values: DisplayValues, isFavorite: Bool, favoriteBusy: Bool, onFavorite: @escaping () -> Void, onClose: @escaping () -> Void, nextName: String?, onNext: @escaping () -> Void, onPage: @escaping (Int) -> Void, onImagesViewed: @escaping ([Int], Int) -> Void, savedBookmarks: [PageBookmark], onBookmarks: @escaping ([PageBookmark]) -> Void) {
         self.item = item
         self.values = values
         self.isFavorite = isFavorite
@@ -45,6 +57,8 @@ struct PDFReaderView: View {
         self.onNext = onNext
         self.onPage = onPage
         self.onImagesViewed = onImagesViewed
+        self.savedBookmarks = savedBookmarks
+        self.onBookmarks = onBookmarks
         _currentPage = State(initialValue: item.initialPage)
         _sliderPage = State(initialValue: Double(item.initialPage + 1))
         _mode = State(initialValue: values.readerMode)
@@ -73,7 +87,7 @@ struct PDFReaderView: View {
                 }
             })
             } else if let book = item.imageBook {
-                ImageBookCanvas(book: book, page: currentPage, mode: mode, rtl: rtl, paperBlack: values.paperBlack, jump: jump, onPage: { index in
+                ImageBookCanvas(book: book, page: currentPage, mode: mode, rtl: rtl, paperBlack: values.paperBlack, jump: jump, options: imageOptions, onPage: { index in
                     currentPage = index
                     if !sliding { sliderPage = Double(index + 1) }
                     onPage(index)
@@ -83,7 +97,10 @@ struct PDFReaderView: View {
                 }, onToggle: { withAnimation { controlsVisible.toggle() } }, onViewed: onImagesViewed)
             }
             }
-            .id(mode.rawValue + String(rtl))
+            .id(mode.rawValue + String(rtl) + String(pdfRotation))
+            .background { GeometryReader { geometry in
+                Color.clear.onAppear { updateOrientation(geometry.size) }.onChange(of: geometry.size) { updateOrientation($0) }
+            } }
             .ignoresSafeArea(edges: .bottom)
 
             if !controlsVisible && mode == .vertical && currentPage == item.pageCount - 1 {
@@ -106,10 +123,19 @@ struct PDFReaderView: View {
                             Spacer(minLength: 6)
                             Menu {
                                 ForEach(ReaderMode.allCases) { option in
-                                    Button(option.title) { jump = nil; mode = option }
+                                    Button(option.title) { automaticLayout = false; jump = nil; mode = option }
                                 }
                                 Button(rtl ? "左綴じに切替" : "右綴じに切替") { jump = nil; rtl.toggle() }
                                 Button("ページ移動") { showJump = true }
+                                Button("画面方向に自動連動") { automaticLayout = true; updateMode() }
+                                Button("しおり") { showBookmarks = true }
+                                Button("ページサムネイル") { showThumbnails = true }
+                                Button("明るさ調整") { showBrightness = true }
+                                Button("ページを90度回転") { rotatePage() }
+                                if item.imageBook != nil {
+                                    Toggle("余白トリミング", isOn: $imageOptions.trim)
+                                    Button("拡大率調整") { imageOptions.zoom = imageOptions.zoom >= 2 ? 1 : imageOptions.zoom + 0.25 }
+                                }
                             } label: { Image(systemName: "ellipsis.circle").font(.title3) }
                         }
                         Button {
@@ -149,7 +175,7 @@ struct PDFReaderView: View {
                             Spacer()
                             Menu {
                                 ForEach(ReaderMode.allCases) { option in
-                                    Button(option.title) { jump = nil; mode = option }
+                                    Button(option.title) { automaticLayout = false; jump = nil; mode = option }
                                 }
                             } label: { Image(systemName: "book") }
                             Spacer()
@@ -168,6 +194,19 @@ struct PDFReaderView: View {
         }
         .background(values.paperBlack ? Color.black : Color.white)
         .statusBarHidden(!controlsVisible)
+        .sheet(isPresented: $showBookmarks) {
+            BookmarkScreen(page: currentPage, bookmarks: savedBookmarks, onSave: onBookmarks, onJump: jumpToPage)
+        }
+        .sheet(isPresented: $showThumbnails) {
+            ReaderThumbnailScreen(item: item, onJump: jumpToPage)
+        }
+        .sheet(isPresented: $showBrightness) {
+            VStack(spacing: 20) {
+                Text("閲覧中の明るさ").font(.headline)
+                Slider(value: $brightness, in: 0...1).onChange(of: brightness) { value in UIScreen.main.brightness = CGFloat(value) }
+                Button("元に戻す") { if let originalBrightness { brightness = Double(originalBrightness); UIScreen.main.brightness = originalBrightness } }
+            }.padding(30).presentationDetents([.medium])
+        }
         .sheet(isPresented: $showJump) {
             PageNavigationScreen(current: currentPage, total: item.pageCount, previous: previousJumpPage) { index in
                 jumpToPage(index)
@@ -181,10 +220,37 @@ struct PDFReaderView: View {
             Text(nextName.map { "「\(item.name)」の最終ページです。次の巻：\($0)" } ?? "")
         }
         .onAppear {
+            originalBrightness = UIScreen.main.brightness
+            brightness = Double(UIScreen.main.brightness)
             previousIdle = UIApplication.shared.isIdleTimerDisabled
             if keepAwake { UIApplication.shared.isIdleTimerDisabled = true }
         }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = previousIdle }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { UIScreen.main.brightness = CGFloat(brightness) }
+            else if let originalBrightness { UIScreen.main.brightness = originalBrightness }
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = previousIdle
+            if let originalBrightness { UIScreen.main.brightness = originalBrightness }
+        }
+    }
+
+    private func updateOrientation(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        landscape = size.width > size.height
+        updateMode()
+    }
+    private func updateMode() {
+        guard automaticLayout else { return }
+        let next: ReaderMode = landscape ? .spread : (values.readerMode == .vertical ? .vertical : .horizontal)
+        if mode != next { jump = nil; mode = next }
+    }
+    private func rotatePage() {
+        if let page = item.document?.page(at: currentPage) {
+            page.rotation = (page.rotation + 90) % 360
+            pdfRotation += 1
+            jump = nil
+        } else { imageOptions.rotation = (imageOptions.rotation + 90) % 360 }
     }
 
     private func advance(_ delta: Int) {
@@ -251,6 +317,7 @@ struct PDFCanvas: UIViewRepresentable {
         let margin: CGFloat = gap == "none" ? 0 : gap == "small" ? 2 : 6
         view.pageBreakMargins = UIEdgeInsets(top: margin, left: margin, bottom: margin, right: margin)
         view.document = document
+        view.displaysAsBook = mode == .spread
         if mode == .horizontal { view.usePageViewController(true, withViewOptions: nil) }
         view.displaysRTL = mode != .vertical && rtl
         view.autoScales = true

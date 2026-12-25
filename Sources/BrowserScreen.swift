@@ -359,6 +359,7 @@ struct BrowserScreen: View {
             .onChange(of: isActive) { active in
                 if active { resetPosition() } else { editing = nil; dragMove = nil; ScrollAnchors.shared.flush() }
             }
+            .sheet(isPresented: $showHistoryManagement) { NavigationStack { HistoryManagementScreen(store: store) } }
             .task(id: searchKey) { await updateSearch() }
             .task(id: filterTaskKey) { await updateFilterInventory() }
         }
@@ -518,9 +519,11 @@ struct BrowserScreen: View {
         }.font(.caption).padding(.horizontal, 12).padding(.bottom, 6)
     }
 
+    @State private var showHistoryManagement = false
     private var moreMenu: some View {
         Menu {
             if isHistory {
+                Button("閲覧履歴管理・日別月別集計") { showHistoryManagement = true }
                 Picker("並び替え", selection: $historySort) {
                     Text("最終閲覧日時・新しい順").tag("date")
                     Text("最終閲覧日時・古い順").tag("oldest")

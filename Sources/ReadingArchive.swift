@@ -30,6 +30,18 @@ struct ReadingRecord: Codable, Identifiable {
     var imageVisits: [String: ImageVisit]?
     var imageDefaultStatus: ReadStatus?
     var currentImage: String?
+    var historyHidden: Bool?
+    var readingDays: Set<String>?
+    var bookmarks: [PageBookmark]?
+
+    mutating func registerView(_ now: Date) {
+        var days = readingDays ?? []
+        if let viewedAt { days.insert(ReadingDay.key(viewedAt)) }
+        days.insert(ReadingDay.key(now))
+        readingDays = days
+        historyHidden = false
+        viewedAt = now
+    }
 
     var id: String { relativePath }
     var name: String { relativePath.components(separatedBy: "/").last ?? relativePath }
@@ -135,7 +147,7 @@ struct RootReadingHistory: Codable {
         }
         record.pageCount = max(1, pageCount)
         record.pageIndex = min(max(0, record.pageIndex), record.pageCount - 1)
-        record.viewedAt = now
+        record.registerView(now)
         if record.status != .read {
             record.status = ReadingStorage.autoRead && record.pageIndex == record.pageCount - 1 ? .read : .reading
         }
@@ -151,7 +163,7 @@ struct RootReadingHistory: Codable {
         guard record.pageIndex != pageIndex || record.pageCount != pageCount || record.viewedAt == nil else { return }
         record.pageIndex = pageIndex
         record.pageCount = pageCount
-        record.viewedAt = now
+        record.registerView(now)
         if record.status != .read {
             record.status = ReadingStorage.autoRead && pageIndex == pageCount - 1 ? .read : .reading
         }

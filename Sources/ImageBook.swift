@@ -484,11 +484,12 @@ private struct ImagePageView: View {
     let book: ImageBook
     let index: Int
     var onLoaded: (Int) -> Void = { _ in }
+    var options: ReaderImageOptions? = nil
     @State private var image: UIImage?
     @State private var failure: String?
     var body: some View {
         Group {
-            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            if let image { if let options { EnhancedImagePage(image: image, options: options) } else { Image(uiImage: image).resizable().scaledToFit() } }
             else if let failure { Text(failure).font(.caption).padding() }
             else { ProgressView().frame(maxWidth: .infinity, minHeight: 240) }
         }.task(id: index) {
@@ -514,6 +515,7 @@ struct ImageBookCanvas: View {
     let rtl: Bool
     let paperBlack: Bool
     let jump: PageJump?
+    let options: ReaderImageOptions
     let onPage: (Int) -> Void
     let onAdvance: (Int) -> Void
     let onToggle: () -> Void
@@ -531,7 +533,7 @@ struct ImageBookCanvas: View {
                                 ImagePageView(book: book, index: i, onLoaded: { index in
                                     decoded.insert(index)
                                     if ready && index == page { onViewed([index], index) }
-                                })
+                                }, options: options)
                                 .frame(minHeight: geometry.size.height * 0.65)
                                 .id(i)
                                 .background { GeometryReader { g in Color.clear.preference(key: ImagePagePositions.self, value: [i: g.frame(in: .named("imageScroll")).minY]) } }
@@ -561,7 +563,7 @@ struct ImageBookCanvas: View {
                 }
             } else {
                 ImagePageController(book: book, page: page, spread: mode == .spread,
-                                    rtl: rtl, paperBlack: paperBlack, jump: jump,
+                                    rtl: rtl, paperBlack: paperBlack, jump: jump, options: options,
                                     onPage: onPage, onEnd: { onAdvance(1) }, onToggle: onToggle, onViewed: onViewed)
             }
         }.background(paperBlack ? Color.black : Color.white)
@@ -583,14 +585,15 @@ private struct ImageSpread: View {
     let rtl: Bool
     let paperBlack: Bool
     let onLoaded: (Int) -> Void
+    let options: ReaderImageOptions
     var body: some View {
         HStack(spacing: 2) {
-            if spread && rtl && index + 1 < book.count {
-                ImagePageView(book: book, index: index + 1, onLoaded: onLoaded)
+            if spread && index > 0 && rtl && index + 1 < book.count {
+                ImagePageView(book: book, index: index + 1, onLoaded: onLoaded, options: options)
             }
-            ImagePageView(book: book, index: index, onLoaded: onLoaded)
-            if spread && !rtl && index + 1 < book.count {
-                ImagePageView(book: book, index: index + 1, onLoaded: onLoaded)
+            ImagePageView(book: book, index: index, onLoaded: onLoaded, options: options)
+            if spread && index > 0 && !rtl && index + 1 < book.count {
+                ImagePageView(book: book, index: index + 1, onLoaded: onLoaded, options: options)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -617,6 +620,7 @@ private struct ImagePageController: UIViewControllerRepresentable {
     let rtl: Bool
     let paperBlack: Bool
     let jump: PageJump?
+    let options: ReaderImageOptions
     let onPage: (Int) -> Void
     let onEnd: () -> Void
     let onToggle: () -> Void
@@ -653,7 +657,7 @@ private struct ImagePageController: UIViewControllerRepresentable {
         private var lastJump: UUID?
         private var pending: PageJump?
         private var endStart = false
-        private var step: Int { parent.spread ? 2 : 1 }
+        private var step: Int { parent.spread && selected > 0 ? 2 : 1 }
         private var atEnd: Bool { selected >= parent.book.count - step }
 
         init(_ parent: ImagePageController) { self.parent = parent; selected = parent.page }
@@ -673,14 +677,14 @@ private struct ImagePageController: UIViewControllerRepresentable {
 
         func host(_ index: Int) -> ImagePageHost {
             let root = ImageSpread(book: parent.book, index: index, spread: parent.spread,
-                                   rtl: parent.rtl, paperBlack: parent.paperBlack, onLoaded: { _ in })
+                                   rtl: parent.rtl, paperBlack: parent.paperBlack, onLoaded: { _ in }, options: parent.options)
             let host = ImagePageHost(index: index, root: root)
             host.rootView = ImageSpread(book: parent.book, index: index, spread: parent.spread,
                                        rtl: parent.rtl, paperBlack: parent.paperBlack, onLoaded: { [weak self, weak host] index in
                 guard let self, let host else { return }
                 host.decoded.insert(index)
                 self.publishVisible()
-            })
+            }, options: parent.options)
             host.view.backgroundColor = parent.paperBlack ? .black : .white
             return host
         }
@@ -696,7 +700,9 @@ private struct ImagePageController: UIViewControllerRepresentable {
 
         private func neighbor(_ viewController: UIViewController, before: Bool) -> UIViewController? {
             guard let current = viewController as? ImagePageHost else { return nil }
-            let delta = (before == parent.rtl) ? step : -step
+            let forward = before == parent.rtl
+            let stride = parent.spread && current.index > 0 && (forward || current.index > 1) ? 2 : 1
+            let delta = forward ? stride : -stride
             let raw = current.index + delta
             guard raw < parent.book.count, !(current.index == 0 && raw < 0) else { return nil }
             return host(max(0, raw))
@@ -757,7 +763,7 @@ private struct ImagePageController: UIViewControllerRepresentable {
             if fraction >= 0.30 && fraction <= 0.70 { parent.onToggle(); return }
             let forward = (fraction < 0.30) == parent.rtl
             if forward && atEnd { parent.onEnd(); return }
-            move(to: selected + (forward ? step : -step))
+            move(to: selected + (forward ? step : -(parent.spread && selected > 1 ? 2 : 1)))
         }
         @objc private func endPanned(_ pan: UIPanGestureRecognizer) {
             guard let view = controller?.view else { return }
