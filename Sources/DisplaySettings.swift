@@ -75,6 +75,8 @@ struct SettingsScreen: View {
     @ObservedObject var settings: DisplaySettings
     let chooseRoot: () -> Void
     let openFolder: (FolderEntry) -> Void
+    let openPasswordFolder: (String, String) -> Void
+    let isActive: Bool
     @AppStorage("pdfexplorview.restoreLastPDF.v1") private var resume = true
     @AppStorage("pdfexplorview.keepAwake.v1") private var keepAwake = false
     @AppStorage("pdfexplorview.autoRead.v1") private var autoRead = true
@@ -164,7 +166,11 @@ struct SettingsScreen: View {
                     Button("表紙・冊数キャッシュを更新") { store.reload() }.disabled(store.isBusy || store.rootName == nil)
                 }
                 Section("パスワード管理") {
-                    LabeledContent("保存済みパスワード", value: passwordCount.map { "\($0)件" } ?? "取得できません")
+                    NavigationLink {
+                        SavedPasswordsScreen(store: store, openFolder: openPasswordFolder, onCount: { passwordCount = $0 })
+                    } label: {
+                        LabeledContent("保存済みパスワード", value: passwordCount.map { "\($0)件" } ?? "取得できません")
+                    }
                     Button("保存パスワードをすべて削除", role: .destructive) { confirmPasswordRemoval = true }
                         .disabled(passwordCount == 0 || store.isBusy)
                     Text("全ルートの保存パスワードが対象です。書籍・閲覧履歴・お気に入りは変更されません。").font(.caption).foregroundStyle(.secondary)
@@ -181,6 +187,9 @@ struct SettingsScreen: View {
                 }
             }
             .onAppear { passwordCount = BookPasswords.accounts()?.count }
+            .onChange(of: isActive) { active in
+                if active { passwordCount = BookPasswords.accounts()?.count }
+            }
             .confirmationDialog("保存パスワードをすべて削除しますか？", isPresented: $confirmPasswordRemoval, titleVisibility: .visible) {
                 Button("すべて削除", role: .destructive) {
                     let ok = BookPasswords.removeAll()

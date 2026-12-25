@@ -143,10 +143,29 @@ final class FolderStore: ObservableObject {
         passwordRequest = nil
         open(relativePath: request.relative, url: request.url, newPath: request.path, restoring: request.restoring, nextVolume: request.next, password: password, savePassword: save)
     }
+    func hasSavedPassword(_ relative: String) -> Bool {
+        guard let rootIdentity else { return false }
+        return BookPasswords.contains(rootIdentity + "/" + relative)
+    }
     func forgetPassword(_ relative: String) {
         guard let rootIdentity else { return }
-        BookPasswords.remove(rootIdentity + "/" + relative)
-        actionMessage = "保存したパスワードを削除しました。"
+        if BookPasswords.remove(rootIdentity + "/" + relative) {
+            actionMessage = "保存したパスワードを削除しました。"
+        } else { errorMessage = "保存パスワードを削除できませんでした。" }
+    }
+
+    func showPasswordFolder(rootID: String, relative: String) {
+        guard !isBusy, reader == nil,
+              let item = registeredRoots.first(where: { $0.id == rootID }),
+              let parts = RelativePDFPath.components(relative), !parts.isEmpty else { return }
+        let parent = Array(parts.dropLast())
+        if rootIdentity == rootID, let target = pathForFolder(parent) {
+            forwardPaths.removeAll()
+            load(target)
+        } else {
+            requestedRootID = rootID
+            restoreBookmark(item.bookmark, identity: rootID, reopenReader: false, targetFolder: parent)
+        }
     }
     @Published private(set) var readingHistory = RootReadingHistory() {
         didSet {
@@ -1152,7 +1171,7 @@ final class FolderStore: ObservableObject {
         }
     }
 
-    private func restoreBookmark(_ bookmark: Data, identity: String?, reopenReader: Bool) {
+    private func restoreBookmark(_ bookmark: Data, identity: String?, reopenReader: Bool, targetFolder: [String]? = nil) {
         guard let token = beginRead("保存済みフォルダを復元しています…", group: identity) else { return }
         readIO.async {
             let result = Result {
@@ -1170,7 +1189,7 @@ final class FolderStore: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard self.finishRead(token) else { return }
-                self.finishRoot(result, restored: true, identityOverride: identity, reopenReader: reopenReader)
+                self.finishRoot(result, restored: true, identityOverride: identity, reopenReader: reopenReader, targetFolder: targetFolder)
             }
         }
     }
@@ -1196,7 +1215,7 @@ final class FolderStore: ObservableObject {
         }
     }
 
-    private func finishRoot(_ result: Result<(FolderAccess, [FolderEntry], Data), Error>, restored: Bool, identityOverride: String? = nil, reopenReader: Bool = true) {
+    private func finishRoot(_ result: Result<(FolderAccess, [FolderEntry], Data), Error>, restored: Bool, identityOverride: String? = nil, reopenReader: Bool = true, targetFolder: [String]? = nil) {
         isBusy = false
         switch result {
         case .success(let (access, listed, bookmark)):
@@ -1235,7 +1254,11 @@ final class FolderStore: ObservableObject {
             saveRegisteredRoots()
             readingHistory = archive.roots[identity] ?? RootReadingHistory()
             refreshFavorites()
-            if restored && reopenReader && ReadingStorage.shouldRestore, let last = readingHistory.resumePath,
+            if let targetFolder, let target = pathForFolder(targetFolder) {
+                readingHistory.closedReader()
+                saveHistory()
+                load(target)
+            } else if restored && reopenReader && ReadingStorage.shouldRestore, let last = readingHistory.resumePath,
                RelativePDFPath.components(last) != nil {
                 openHistory(last, restoring: true)
             } else {

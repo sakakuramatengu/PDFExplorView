@@ -797,7 +797,7 @@ struct BrowserScreen: View {
 
     @ViewBuilder
     private func fileActions(_ row: BrowserRow) -> some View {
-        if BookFormat.isArchive(row.entry.url) {
+        if BookFormat.isArchive(row.entry.url), let relative = store.relativePath(for: row.entry), store.hasSavedPassword(relative) {
             Button("保存パスワードを削除") { if let relative = store.relativePath(for: row.entry) { store.forgetPassword(relative) } }
         }
         Button("既読にする") { store.mark(row.entry, as: .read) }
@@ -945,6 +945,12 @@ private struct BrowserCell: View {
             openArrow
         }
         .padding(.vertical, config.compact ? 3 : 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if !editing {
+                Color.clear.contentShape(Rectangle()).onTapGesture(perform: open)
+            }
+        }
     }
 
     private var openArrow: some View {
@@ -953,6 +959,7 @@ private struct BrowserCell: View {
                 .font(.caption2)
                 .foregroundStyle(Color.secondary)
                 .frame(width: 18, height: 28)
+                .contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 
@@ -1018,7 +1025,7 @@ private struct BrowserCell: View {
                 Text(title).font(.system(size: grid ? max(10, size - 4) : size))
                     .foregroundStyle(Color.primary).lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-
+                    .contentShape(Rectangle())
             }.buttonStyle(.plain)
             if needsNameInfo {
                 Image(systemName: "info.circle").font(.system(size: grid ? 11 : 13)).foregroundStyle(.secondary)
@@ -1042,7 +1049,8 @@ private struct BrowserCell: View {
         .font(.system(size: metadataFontSize))
         .foregroundStyle(Color.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onTapGesture(perform: open)
+        .contentShape(Rectangle())
+        .onTapGesture { if !editing { open() } }
     }
 
     @ViewBuilder

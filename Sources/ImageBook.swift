@@ -60,6 +60,13 @@ enum BookPasswords {
     private static var serviceQuery: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "BookExView.archive"]
     }
+    static func contains(_ key: String) -> Bool {
+        var q = query(key)
+        q[kSecReturnAttributes as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        return SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess
+    }
     static func accounts() -> [String]? {
         var q = serviceQuery
         q[kSecReturnAttributes as String] = true
