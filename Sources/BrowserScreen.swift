@@ -844,7 +844,7 @@ private struct BrowserCell: View {
     @State private var count: Int?
     @State private var countFinished = false
     @State private var imagePageCount: Int?
-    @GestureState private var showingName = false
+    @State private var showingName = false
     private var entry: FolderEntry { row.entry }
     private var title: String { isHistory && !(row.record?.parentName.isEmpty ?? true) ? (row.record?.parentName ?? entry.name) : entry.name }
     private var size: CGFloat { config.font == "small" ? 13 : config.font == "large" ? 17 : 15 }
@@ -912,8 +912,11 @@ private struct BrowserCell: View {
 
     private var decoratedContent: some View {
         rowContent
-            .overlay(alignment: .top) { namePopup }
-            .zIndex(showingName ? 10 : 0)
+            .alert(entry.isFolder ? "フォルダ名" : "ファイル名", isPresented: $showingName) {
+                Button("閉じる", role: .cancel) {}
+            } message: {
+                Text(title)
+            }
     }
 
     @ViewBuilder
@@ -941,16 +944,11 @@ private struct BrowserCell: View {
                 titleLine
                 metadata
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
             openArrow
         }
         .padding(.vertical, config.compact ? 3 : 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if !editing {
-                Color.clear.contentShape(Rectangle()).onTapGesture(perform: open)
-            }
-        }
     }
 
     private var openArrow: some View {
@@ -961,21 +959,6 @@ private struct BrowserCell: View {
                 .frame(width: 18, height: 28)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private var namePopup: some View {
-        if showingName {
-            Text(title)
-                .font(.footnote)
-                .padding(9)
-                .foregroundStyle(Color.primary)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                .frame(maxWidth: 260)
-                .fixedSize(horizontal: false, vertical: true)
-                .zIndex(10)
-                .allowsHitTesting(false)
-        }
     }
 
     private var thumbWidth: CGFloat {
@@ -1028,10 +1011,15 @@ private struct BrowserCell: View {
                     .contentShape(Rectangle())
             }.buttonStyle(.plain)
             if needsNameInfo {
-                Image(systemName: "info.circle").font(.system(size: grid ? 11 : 13)).foregroundStyle(.secondary)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0).updating($showingName) { _, state, _ in state = true })
-                    .accessibilityLabel("押している間、名前の全文を表示")
+                Button { showingName = true } label: {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: grid ? 11 : 13))
+                        .foregroundStyle(.secondary)
+                        .frame(width: grid ? 24 : 32, height: grid ? 24 : 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("名前の全文を表示")
             }
         }
     }
