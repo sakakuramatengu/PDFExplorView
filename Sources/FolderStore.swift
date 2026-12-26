@@ -1062,7 +1062,24 @@ final class FolderStore: ObservableObject {
     }
 
     var tagMaster: [String: String] { archive.resolvedTags }
-    var tagNames: [String] { tagMaster.keys.sorted() }
+    var tagNames: [String] { TagDefaults.sorted(Array(tagMaster.keys), custom: UserDefaults.standard.stringArray(forKey: "bookex.tagOrder") ?? []) }
+    func moveTag(_ tag: String, offset: Int) {
+        var order = tagNames
+        let group = order.filter { tagMaster[$0] == tagMaster[tag] }
+        guard let i = group.firstIndex(of: tag), group.indices.contains(i + offset),
+              let a = order.firstIndex(of: tag), let b = order.firstIndex(of: group[i + offset]) else { return }
+        order.swapAt(a, b)
+        UserDefaults.standard.set(order, forKey: "bookex.tagOrder")
+        objectWillChange.send()
+    }
+    var frequentTags: [String] {
+        var counts: [String: Int] = [:]
+        for (id, history) in archive.roots {
+            let map = id == rootIdentity ? readingHistory.pathTags : history.pathTags
+            for tags in (map ?? [:]).values { for tag in tags { counts[tag, default: 0] += 1 } }
+        }
+        return Array(tagNames.filter { counts[$0, default: 0] > 0 }.sorted { counts[$0, default: 0] > counts[$1, default: 0] }.prefix(12))
+    }
     func tags(at path: String, inherited: Bool = false) -> Set<String> {
         let map = readingHistory.pathTags ?? [:]
         var result = map[path] ?? []
