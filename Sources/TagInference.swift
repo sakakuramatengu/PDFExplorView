@@ -21,7 +21,10 @@ enum TagInference {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw NSError(domain: "BookExView", code: 1, userInfo: [NSLocalizedDescriptionKey: "作品情報取得に失敗しました。時間をおいて再試行してください。"]) }
         let items = try JSONDecoder().decode(Response.self, from: data).items ?? []
         guard let info = items.first(where: { $0.volumeInfo.description?.isEmpty == false })?.volumeInfo else { throw NSError(domain: "BookExView", code: 2, userInfo: [NSLocalizedDescriptionKey: "作品概要が見つかりません。作品名を修正してください。"]) }
-        let overview = String((info.title + "\n" + (info.description ?? "") + "\n" + (info.categories ?? []).joined(separator: "、")).prefix(2200))
+        let description: String = info.description ?? ""
+        let categories: String = (info.categories ?? []).joined(separator: "、")
+        let combined: String = [info.title, description, categories].joined(separator: "\n")
+        let overview: String = String(combined.prefix(2200))
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *), SystemLanguageModel.default.isAvailable {
             do {
