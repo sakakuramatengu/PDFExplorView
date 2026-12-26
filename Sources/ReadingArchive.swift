@@ -208,6 +208,17 @@ struct RootReadingHistory: Codable {
 
 struct ReadingArchive: Codable {
     var roots: [String: RootReadingHistory] = [:]
+    var tagMaster: [String: String]?
+    var resolvedTags: [String: String] {
+        if let tagMaster { return tagMaster }
+        var result = TagDefaults.master
+        for history in roots.values {
+            for tag in (history.tagNames ?? []).union((history.pathTags ?? [:]).values.reduce(into: Set<String>()) { $0.formUnion($1) }) {
+                if result[tag] == nil { result[tag] = "その他" }
+            }
+        }
+        return result
+    }
 }
 
 // Persistent app-local metadata only. The user's PDFs are never written or copied.

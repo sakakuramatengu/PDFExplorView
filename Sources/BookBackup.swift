@@ -55,6 +55,7 @@ struct BookBackupPayload: Codable {
 
     func merging(_ incoming: Self) -> Self {
         var result = self
+        result.archive.tagMaster = archive.resolvedTags.merging(incoming.archive.resolvedTags) { current, _ in current }
         for root in incoming.roots where !result.roots.contains(where: { $0.id == root.id }) { result.roots.append(root) }
         for (id, imported) in incoming.archive.roots {
             guard var existing = result.archive.roots[id] else { result.archive.roots[id] = imported; continue }

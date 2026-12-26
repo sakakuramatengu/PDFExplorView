@@ -1061,7 +1061,8 @@ final class FolderStore: ObservableObject {
         return RelativePDFPath.components(relative) == nil ? nil : relative
     }
 
-    var tagNames: [String] { (readingHistory.tagNames ?? []).sorted() }
+    var tagMaster: [String: String] { archive.resolvedTags }
+    var tagNames: [String] { tagMaster.keys.sorted() }
     func tags(at path: String, inherited: Bool = false) -> Set<String> {
         let map = readingHistory.pathTags ?? [:]
         var result = map[path] ?? []
@@ -1074,26 +1075,37 @@ final class FolderStore: ObservableObject {
     func setTags(_ tags: Set<String>, at path: String) {
         guard !isBusy, RelativePDFPath.components(path) != nil else { return }
         readingHistory.pathTags = readingHistory.pathTags ?? [:]
-        readingHistory.pathTags?[path] = tags.intersection(readingHistory.tagNames ?? [])
+        readingHistory.pathTags?[path] = tags.intersection(Set(tagNames))
         saveHistory()
     }
-    func editTag(_ old: String?, to new: String?) {
-        guard !isBusy else { return }
-        var names = readingHistory.tagNames ?? []
+    func editTag(_ old: String?, to new: String?, category: String = "その他") {
+        guard !isBusy, canSaveArchive else { return }
+        var master = tagMaster
         let clean = new?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let clean, clean.isEmpty || clean.count > 80 { return }
-        if let old { names.remove(old) }
-        if let clean { names.insert(clean) }
-        var map = readingHistory.pathTags ?? [:]
-        if let old {
-            for path in Array(map.keys) where map[path]?.contains(old) == true {
-                map[path]?.remove(old)
-                if let clean { map[path]?.insert(clean) }
+        if let old { master.removeValue(forKey: old) }
+        if let clean { master[clean] = category }
+        func update(_ history: inout RootReadingHistory) {
+            var map = history.pathTags ?? [:]
+            if let old {
+                for path in Array(map.keys) where map[path]?.contains(old) == true {
+                    map[path]?.remove(old)
+                    if let clean { map[path]?.insert(clean) }
+                }
             }
+            history.pathTags = map
+            history.tagNames = nil
         }
-        readingHistory.tagNames = names
-        readingHistory.pathTags = map
-        saveHistory()
+        if let rootIdentity { archive.roots[rootIdentity] = readingHistory }
+        for id in Array(archive.roots.keys) {
+            if var history = archive.roots[id] { update(&history); archive.roots[id] = history }
+        }
+        archive.tagMaster = master
+        if let rootIdentity, let history = archive.roots[rootIdentity] { readingHistory = history }
+        else { objectWillChange.send() }
+        writer.enqueue(archive) { [weak self] result in
+            if case .failure = result { self?.errorMessage = "タグ情報の保存に失敗しました。" }
+        }
     }
     func changeHistory(_ paths: Set<String>, reset: Bool) {
         guard !isBusy, reader == nil else { return }
@@ -1156,8 +1168,8 @@ final class FolderStore: ObservableObject {
         var rows: [[String]] = []
         let date = ISO8601DateFormatter()
         if kind == "favorites" {
-            rows = [["ルート","相対パス","種類","登録日時"]]
-            for item in history.favorites ?? [] { rows.append([name,item.relativePath,item.isFolder ? "フォルダ" : "書籍",date.string(from: item.addedAt)]) }
+            rows = [["ルート","相対パス","種類","登録日時","タグ"]]
+            for item in history.favorites ?? [] { rows.append([name,item.relativePath,item.isFolder ? "フォルダ" : "書籍",date.string(from: item.addedAt),(history.pathTags?[item.relativePath] ?? []).sorted().joined(separator: ";")]) }
         } else if kind == "folders" {
             rows = [["ルート","フォルダ","総冊数","既読","閲覧中","未読","タグ"]]
             var totals: [String: ReadingTotals] = ["": ReadingTotals()]
@@ -1285,6 +1297,7 @@ final class FolderStore: ObservableObject {
     private func saveHistory(completion: ((Bool) -> Void)? = nil) {
         guard let rootIdentity else { completion?(false); return }
         archive.roots[rootIdentity] = readingHistory
+        if archive.tagMaster == nil { archive.tagMaster = archive.resolvedTags }
         guard canSaveArchive else { completion?(false); return }
         writer.enqueue(archive) { [weak self] result in
             guard let self else { return }

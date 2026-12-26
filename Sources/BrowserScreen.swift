@@ -86,12 +86,14 @@ struct BrowserScreen: View {
     @State private var inventory: FilterInventory?
     @State private var inventoryKey = ""
     @State private var filterLoading = false
-    @State private var selectedTag = ""
+    @State private var selectedTags: Set<String> = []
+    @State private var tagAND = true
+    @State private var showTagFilter = false
     @State private var tagTarget: FolderEntry?
     @State private var showTags = false
-    private var filtering: Bool { isBrowse && !store.excludesRecursiveFilters && (browseStatus != "all" || browseType != "all" || !selectedTag.isEmpty) }
+    private var filtering: Bool { isBrowse && !store.excludesRecursiveFilters && (browseStatus != "all" || browseType != "all" || !selectedTags.isEmpty) }
     private var filterTaskKey: String { filtering && isActive ? store.currentFolderKey + "|" + store.listingRevision.uuidString + "|" + managementRevision.uuidString : "" }
-    private var effectiveFilter: String { isBrowse ? (filtering ? browseStatus + "|" + browseType + "|" + selectedTag + "|" + String(flatFilter) : "all") : filter }
+    private var effectiveFilter: String { isBrowse ? (filtering ? browseStatus + "|" + browseType + "|" + selectedTags.sorted().joined(separator: "|") + String(tagAND) + "|" + String(flatFilter) : "all") : filter }
     private var effectiveSort: String { isHistory ? historySort : isFavorites ? favoriteSort : config.sort.rawValue }
     @State private var showListSettings = false
     @State private var showRootManagement = false
@@ -173,7 +175,8 @@ struct BrowserScreen: View {
             if browseType == "archive" && !BookFormat.isArchive(file.url) { continue }
             if browseType == "image" && !image { continue }
             let relative = store.relativePath(for: entry) ?? entry.name
-            guard selectedTag.isEmpty || store.tags(at: relative, inherited: true).contains(selectedTag) else { continue }
+            let actualTags = store.tags(at: relative, inherited: true)
+            guard selectedTags.isEmpty || (tagAND ? selectedTags.isSubset(of: actualTags) : !selectedTags.isDisjoint(with: actualTags)) else { continue }
             guard BrowserSearch.matches(text, in: relative + " " + file.name) else { continue }
             let record = image && parentPath != root ? store.record(for: FolderEntry(url: parent, isFolder: true)) : store.record(for: entry)
             let status = record?.status ?? .unread
@@ -304,7 +307,7 @@ struct BrowserScreen: View {
                 RootManagementScreen(store: store)
             }
             .onChange(of: store.rootIdentity) { _ in
-                if isBrowse { query = ""; browseStatus = "all"; browseType = "all"; flatFilter = false; selectedTag = "" }
+                if isBrowse { query = ""; browseStatus = "all"; browseType = "all"; flatFilter = false; selectedTags = [] }
                 cachedRows.key = nil
                 cachedRows.visibleAnchor = nil
                 results = []
@@ -364,10 +367,22 @@ struct BrowserScreen: View {
                 if active { resetPosition() } else { editing = nil; dragMove = nil; ScrollAnchors.shared.flush() }
             }
             .sheet(item: $tagTarget) { entry in
-                if let path = store.relativePath(for: entry) { TagEditor(store: store, path: path) }
+                if let path = store.relativePath(for: entry) { NavigationStack { TagEditor(store: store, path: path).toolbar { Button("閉じる") { tagTarget = nil } } } }
             }
-            .sheet(isPresented: $showTags) { TagEditor(store: store, path: nil) }
-            .onChange(of: store.rootIdentity) { _ in selectedTag = "" }
+            .sheet(isPresented: $showTags) { NavigationStack { TagEditor(store: store, path: nil).toolbar { Button("閉じる") { showTags = false } } } }
+            .sheet(isPresented: $showTagFilter) {
+                NavigationStack {
+                    List {
+                        Picker("一致条件", selection: $tagAND) { Text("AND").tag(true); Text("OR").tag(false) }.pickerStyle(.segmented)
+                        ForEach(store.tagNames, id: \.self) { tag in
+                            Button {
+                                if selectedTags.contains(tag) { selectedTags.remove(tag) } else { selectedTags.insert(tag) }
+                            } label: { Label(tag, systemImage: selectedTags.contains(tag) ? "checkmark.square.fill" : "square") }
+                        }
+                    }.navigationTitle("タグ絞り込み").toolbar { Button("閉じる") { showTagFilter = false } }
+                }
+            }
+            .onChange(of: store.rootIdentity) { _ in selectedTags = [] }
             .sheet(isPresented: $showHistoryManagement) { NavigationStack { HistoryManagementScreen(store: store) } }
             .task(id: searchKey) { await updateSearch() }
             .task(id: filterTaskKey) { await updateFilterInventory() }
@@ -517,10 +532,7 @@ struct BrowserScreen: View {
             Spacer()
             }
             if !store.excludesRecursiveFilters {
-                Menu {
-                    Button("全タグ") { selectedTag = "" }
-                    ForEach(store.tagNames, id: \.self) { tag in Button(tag) { selectedTag = tag } }
-                } label: { Label(selectedTag.isEmpty ? "タグ" : selectedTag, systemImage: "tag") }
+                Button { showTagFilter = true } label: { Label(selectedTags.isEmpty ? "タグ" : "タグ\(selectedTags.count)", systemImage: "tag") }
             }
             if !filtering {
             Menu {
@@ -529,7 +541,7 @@ struct BrowserScreen: View {
             } label: { Label(recursiveSearch ? "配下検索" : "直下検索", systemImage: "magnifyingglass") }
             }
             if filtering {
-                Button { browseStatus = "all"; browseType = "all"; flatFilter = false; selectedTag = "" } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("絞り込み解除")
+                Button { browseStatus = "all"; browseType = "all"; flatFilter = false; selectedTags = [] } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("絞り込み解除")
             }
         }.font(.caption).padding(.horizontal, 12).padding(.bottom, 6)
     }
