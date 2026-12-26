@@ -10,8 +10,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.pdfexplorview
-        MARKETING_VERSION: '4.0.2'
-        CURRENT_PROJECT_VERSION: '41'
+        MARKETING_VERSION: '4.0.3'
+        CURRENT_PROJECT_VERSION: '42'
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: BookExView

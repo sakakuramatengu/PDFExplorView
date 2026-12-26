@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 @MainActor
 struct TagEditor: View {
     @ObservedObject var store: FolderStore
@@ -19,6 +20,12 @@ struct TagEditor: View {
     @State private var suggested: Set<String> = []
     @State private var overview = ""
     @State private var showResult = false
+    @State private var candidates: [TagInference.Work] = []
+    @State private var showCandidates = false
+    @State private var showManual = false
+    @State private var manual = ""
+    @State private var sourceWork: TagInference.Work?
+    @State private var alternate = false
     private var expanded: Set<String> { Set(expandedText.components(separatedBy: "|")) }
     private func toggle(_ tag: String, path: String) {
         var values = store.tags(at: path)
@@ -42,19 +49,22 @@ struct TagEditor: View {
         }
     }
     private func searchWork() {
-        lookup = true
-        lookupMessage = ""
-        let title = titleQuery
+        lookup = true; lookupMessage = ""
+        let title = TagInference.clean(titleQuery)
+        Task {
+            defer { lookup = false }
+            do { candidates = try await TagInference.search(title, alternate: alternate); showCandidates = true }
+            catch { lookupMessage = error.localizedDescription }
+        }
+    }
+    private func analyze(_ work: TagInference.Work) {
+        lookup = true; sourceWork = work
         let tags = store.tagNames
         Task {
             defer { lookup = false }
-            do {
-                let result = try await TagInference.infer(title: title, tags: tags)
-                overview = result.overview
-                suggested = Set(result.tags)
-                lookupMessage = result.method
-                showResult = true
-            } catch { lookupMessage = error.localizedDescription }
+            let result = await TagInference.analyze(work, tags: tags)
+            overview = result.overview; suggested = Set(result.tags); lookupMessage = result.method
+            showResult = true
         }
     }
     @Environment(\.dismiss) private var dismiss
@@ -63,6 +73,7 @@ struct TagEditor: View {
         Form {
             if path == nil {
                 Section(editing == nil ? "タグ作成" : "タグ名称変更") {
+                    Toggle("ネット通信の確認を省略", isOn: $skipWarning)
                     TextField("タグ名", text: $name)
                     TextField("分類（既存または新規）", text: $category)
                     Picker("既存分類", selection: $category) {
@@ -76,17 +87,22 @@ struct TagEditor: View {
             }
             if let path {
                 Section("選択済み") {
-                    chips(store.tagNames.filter { store.tags(at: path).contains($0) }, path: path)
+                    if store.tags(at: path).isEmpty { Text("未選択").foregroundStyle(.secondary) } else { chips(store.tagNames.filter { store.tags(at: path).contains($0) }, path: path) }
                     if !store.frequentTags.isEmpty && !onlySelected && query.isEmpty {
                         Text("よく使うタグ").font(.caption).foregroundStyle(.secondary)
                         chips(store.frequentTags, path: path)
                     }
                     TextField("検索する作品名", text: $titleQuery)
-                    Button { if skipWarning { searchWork() } else { networkWarning = true } } label: {
+                    Button { alternate = false; if skipWarning { searchWork() } else { networkWarning = true } } label: {
                         Label("作品情報取得・AIタグ推定", systemImage: "sparkles")
                     }.disabled(lookup || titleQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if lookup { ProgressView("作品情報を分析中") }
-                    if !lookupMessage.isEmpty { Text(lookupMessage).font(.caption) }
+                    Button("AniListで検索") { alternate = true; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
+                    Button("概要を手入力して分析") { showManual = true }.disabled(lookup)
+                    if !lookupMessage.isEmpty {
+                        Text(lookupMessage).font(.caption)
+                        Button("詳細をコピー") { UIPasteboard.general.string = lookupMessage }
+                    }
                     Toggle("選択済みのみ表示", isOn: $onlySelected)
                 }
             }
@@ -117,7 +133,8 @@ struct TagEditor: View {
         .onAppear {
             if titleQuery.isEmpty, let path {
                 titleQuery = (path as NSString).lastPathComponent
-                if !((titleQuery as NSString).pathExtension.isEmpty) { titleQuery = (titleQuery as NSString).deletingPathExtension }
+                if ["pdf","zip","cbz","rar","cbr","jpg","jpeg","png","webp"].contains((titleQuery as NSString).pathExtension.lowercased()) { titleQuery = (titleQuery as NSString).deletingPathExtension }
+                titleQuery = TagInference.clean(titleQuery)
             }
         }
         .confirmationDialog("作品情報をネットから取得しますか？", isPresented: $networkWarning, titleVisibility: .visible) {
@@ -125,12 +142,50 @@ struct TagEditor: View {
             Button("取得する・次回から確認しない") { skipWarning = true; searchWork() }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("検索作品名をGoogle Booksに送信します。書籍ファイル、履歴、フォルダパスは送信しません。AI分析は端末内で行います。")
+            Text("検索作品名をWikipediaまたはAniListに送信します。書籍ファイル、履歴、フォルダパスは送信しません。AI分析は端末内で行います。")
+        }
+        .sheet(isPresented: $showCandidates, onDismiss: {
+            if let work = sourceWork { sourceWork = nil; analyze(work) }
+        }) {
+            NavigationStack {
+                List(candidates) { work in
+                    Button { sourceWork = work; showCandidates = false } label: {
+                        VStack(alignment: .leading) {
+                            Text(work.title).font(.headline)
+                            Text(work.source).font(.caption)
+                            Text(work.overview).lineLimit(3).font(.caption)
+                        }
+                    }
+                }.navigationTitle("作品候補").toolbar { Button("キャンセル") { sourceWork = nil; showCandidates = false } }
+                .onAppear { sourceWork = nil }
+            }
+        }
+        .sheet(isPresented: $showManual, onDismiss: {
+            if let work = sourceWork { sourceWork = nil; analyze(work) }
+        }) {
+            NavigationStack {
+                Form {
+                    TextEditor(text: $manual).frame(minHeight: 180)
+                    Button("端末内で分析") {
+                        sourceWork = TagInference.Work(title: titleQuery, overview: manual, source: "手入力", url: "")
+                        showManual = false
+                    }.disabled(manual.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.navigationTitle("作品概要入力").toolbar { Button("キャンセル") { sourceWork = nil; showManual = false } }
+                .onAppear { sourceWork = nil }
+            }
         }
         .sheet(isPresented: $showResult) {
             NavigationStack {
                 Form {
-                    Section("取得した作品情報") { Text(overview) }
+                    Section("取得した作品情報") {
+                        if let work = sourceWork {
+                            Text(work.source)
+                            if let url = URL(string: work.url), !work.url.isEmpty { Link("参照元を開く", destination: url); Text(work.url).font(.caption) }
+                            if work.source == "Wikipedia" { Text("Wikipedia contributors / CC BY-SA 4.0").font(.caption) }
+                        }
+                        Text(lookupMessage).font(.caption)
+                        Text(overview)
+                    }
                     Section("推定タグ（確認して選択）") {
                         ForEach(store.tagNames.filter { suggested.contains($0) || store.tags(at: path ?? "").contains($0) }, id: \.self) { tag in
                             Toggle(tag, isOn: Binding(get: { suggested.contains(tag) }, set: { if $0 { suggested.insert(tag) } else { suggested.remove(tag) } }))
