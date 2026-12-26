@@ -86,9 +86,12 @@ struct BrowserScreen: View {
     @State private var inventory: FilterInventory?
     @State private var inventoryKey = ""
     @State private var filterLoading = false
-    private var filtering: Bool { isBrowse && !store.excludesRecursiveFilters && (browseStatus != "all" || browseType != "all") }
+    @State private var selectedTag = ""
+    @State private var tagTarget: FolderEntry?
+    @State private var showTags = false
+    private var filtering: Bool { isBrowse && !store.excludesRecursiveFilters && (browseStatus != "all" || browseType != "all" || !selectedTag.isEmpty) }
     private var filterTaskKey: String { filtering && isActive ? store.currentFolderKey + "|" + store.listingRevision.uuidString + "|" + managementRevision.uuidString : "" }
-    private var effectiveFilter: String { isBrowse ? (filtering ? browseStatus + "|" + browseType + "|" + String(flatFilter) : "all") : filter }
+    private var effectiveFilter: String { isBrowse ? (filtering ? browseStatus + "|" + browseType + "|" + selectedTag + "|" + String(flatFilter) : "all") : filter }
     private var effectiveSort: String { isHistory ? historySort : isFavorites ? favoriteSort : config.sort.rawValue }
     @State private var showListSettings = false
     @State private var showRootManagement = false
@@ -170,6 +173,7 @@ struct BrowserScreen: View {
             if browseType == "archive" && !BookFormat.isArchive(file.url) { continue }
             if browseType == "image" && !image { continue }
             let relative = store.relativePath(for: entry) ?? entry.name
+            guard selectedTag.isEmpty || store.tags(at: relative, inherited: true).contains(selectedTag) else { continue }
             guard BrowserSearch.matches(text, in: relative + " " + file.name) else { continue }
             let record = image && parentPath != root ? store.record(for: FolderEntry(url: parent, isFolder: true)) : store.record(for: entry)
             let status = record?.status ?? .unread
@@ -300,7 +304,7 @@ struct BrowserScreen: View {
                 RootManagementScreen(store: store)
             }
             .onChange(of: store.rootIdentity) { _ in
-                if isBrowse { query = ""; browseStatus = "all"; browseType = "all"; flatFilter = false }
+                if isBrowse { query = ""; browseStatus = "all"; browseType = "all"; flatFilter = false; selectedTag = "" }
                 cachedRows.key = nil
                 cachedRows.visibleAnchor = nil
                 results = []
@@ -359,6 +363,11 @@ struct BrowserScreen: View {
             .onChange(of: isActive) { active in
                 if active { resetPosition() } else { editing = nil; dragMove = nil; ScrollAnchors.shared.flush() }
             }
+            .sheet(item: $tagTarget) { entry in
+                if let path = store.relativePath(for: entry) { TagEditor(store: store, path: path) }
+            }
+            .sheet(isPresented: $showTags) { TagEditor(store: store, path: nil) }
+            .onChange(of: store.rootIdentity) { _ in selectedTag = "" }
             .sheet(isPresented: $showHistoryManagement) { NavigationStack { HistoryManagementScreen(store: store) } }
             .task(id: searchKey) { await updateSearch() }
             .task(id: filterTaskKey) { await updateFilterInventory() }
@@ -507,6 +516,12 @@ struct BrowserScreen: View {
             }
             Spacer()
             }
+            if !store.excludesRecursiveFilters {
+                Menu {
+                    Button("全タグ") { selectedTag = "" }
+                    ForEach(store.tagNames, id: \.self) { tag in Button(tag) { selectedTag = tag } }
+                } label: { Label(selectedTag.isEmpty ? "タグ" : selectedTag, systemImage: "tag") }
+            }
             if !filtering {
             Menu {
                 Button("現在のフォルダのみ") { recursiveSearch = false }
@@ -514,7 +529,7 @@ struct BrowserScreen: View {
             } label: { Label(recursiveSearch ? "配下検索" : "直下検索", systemImage: "magnifyingglass") }
             }
             if filtering {
-                Button { browseStatus = "all"; browseType = "all"; flatFilter = false } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("絞り込み解除")
+                Button { browseStatus = "all"; browseType = "all"; flatFilter = false; selectedTag = "" } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("絞り込み解除")
             }
         }.font(.caption).padding(.horizontal, 12).padding(.bottom, 6)
     }
@@ -541,6 +556,7 @@ struct BrowserScreen: View {
                 }
             }
             if isBrowse {
+                Button("タグ管理") { showTags = true }
                 Picker("並び替え", selection: $settings.values.sort) {
                     ForEach(BrowseSort.allCases) { Text($0.title).tag($0) }
                 }
@@ -936,6 +952,7 @@ struct BrowserScreen: View {
     @ViewBuilder
     private func contextActions(_ row: BrowserRow, missing: Bool, favorite: FavoriteRecord?) -> some View {
         if !missing && (!isFavorites || !store.favoritesBusy) {
+            Button("タグを編集") { tagTarget = row.entry }
             if isBrowse && !selecting {
                 Button { beginMove([row.entry]) } label: { Label("移動", systemImage: "folder") }
                 Button { downloadRequest = DownloadRequest(items: [row.entry]) } label: { Label("ダウンロード・コピー", systemImage: "arrow.down.to.line") }

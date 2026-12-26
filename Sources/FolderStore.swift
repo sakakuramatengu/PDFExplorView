@@ -1061,6 +1061,40 @@ final class FolderStore: ObservableObject {
         return RelativePDFPath.components(relative) == nil ? nil : relative
     }
 
+    var tagNames: [String] { (readingHistory.tagNames ?? []).sorted() }
+    func tags(at path: String, inherited: Bool = false) -> Set<String> {
+        let map = readingHistory.pathTags ?? [:]
+        var result = map[path] ?? []
+        if inherited {
+            var parts = path.components(separatedBy: "/")
+            while parts.count > 1 { parts.removeLast(); result.formUnion(map[parts.joined(separator: "/")] ?? []) }
+        }
+        return result
+    }
+    func setTags(_ tags: Set<String>, at path: String) {
+        guard !isBusy, RelativePDFPath.components(path) != nil else { return }
+        readingHistory.pathTags = readingHistory.pathTags ?? [:]
+        readingHistory.pathTags?[path] = tags.intersection(readingHistory.tagNames ?? [])
+        saveHistory()
+    }
+    func editTag(_ old: String?, to new: String?) {
+        guard !isBusy else { return }
+        var names = readingHistory.tagNames ?? []
+        let clean = new?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let clean, clean.isEmpty || clean.count > 80 { return }
+        if let old { names.remove(old) }
+        if let clean { names.insert(clean) }
+        var map = readingHistory.pathTags ?? [:]
+        if let old {
+            for path in Array(map.keys) where map[path]?.contains(old) == true {
+                map[path]?.remove(old)
+                if let clean { map[path]?.insert(clean) }
+            }
+        }
+        readingHistory.tagNames = names
+        readingHistory.pathTags = map
+        saveHistory()
+    }
     func changeHistory(_ paths: Set<String>, reset: Bool) {
         guard !isBusy, reader == nil else { return }
         var history = readingHistory
@@ -1125,7 +1159,7 @@ final class FolderStore: ObservableObject {
             rows = [["ルート","相対パス","種類","登録日時"]]
             for item in history.favorites ?? [] { rows.append([name,item.relativePath,item.isFolder ? "フォルダ" : "書籍",date.string(from: item.addedAt)]) }
         } else if kind == "folders" {
-            rows = [["ルート","フォルダ","総冊数","既読","閲覧中","未読"]]
+            rows = [["ルート","フォルダ","総冊数","既読","閲覧中","未読","タグ"]]
             var totals: [String: ReadingTotals] = ["": ReadingTotals()]
             for entry in Self.bookEntries(scanned.entries, root: access.url) {
                 guard let path = LibraryFiles.relative(entry.url, root: access.url) else { continue }
@@ -1135,9 +1169,9 @@ final class FolderStore: ObservableObject {
                 totals["", default: ReadingTotals()].add(state)
                 while !parts.isEmpty { totals[parts.joined(separator: "/"), default: ReadingTotals()].add(state); parts.removeLast() }
             }
-            for (path,t) in totals.sorted(by: { $0.key < $1.key }) { rows.append([name,path,String(t.total),String(t.read),String(t.reading),String(t.unread)]) }
+            for (path,t) in totals.sorted(by: { $0.key < $1.key }) { rows.append([name,path,String(t.total),String(t.read),String(t.reading),String(t.unread),(history.pathTags?[path] ?? []).sorted().joined(separator: ";")]) }
         } else {
-            rows = [["ルート","ファイル名","フォルダ","種類","容量(バイト)","状態","ページ","総ページ","進捗(%)","最終閲覧日時"]]
+            rows = [["ルート","ファイル名","フォルダ","種類","容量(バイト)","状態","ページ","総ページ","進捗(%)","最終閲覧日時","タグ"]]
             var books: [(String, Int?, Bool)] = []
             if kind == "history" { books = history.records.values.filter { $0.viewedAt != nil && $0.historyHidden != true }.map { ($0.relativePath,nil,$0.imageNames != nil) } }
             else { books = Self.bookEntries(scanned.entries, root: access.url).compactMap { entry in LibraryFiles.relative(entry.url, root: access.url).map { ($0,entry.byteSize,entry.isFolder) } } }
@@ -1147,7 +1181,7 @@ final class FolderStore: ObservableObject {
                 let total = rec?.pageCount ?? 0
                 let position = state == .unread || total == 0 ? 0 : (rec?.pageIndex ?? 0) + 1
                 let progress = state == .read ? 100 : PageProgress.percent(position: position, total: total)
-                rows.append([name,(path as NSString).lastPathComponent,(path as NSString).deletingLastPathComponent,folder ? "画像フォルダ" : (path as NSString).pathExtension,bytes.map { String($0) } ?? "",state.title,String(position),String(total),String(progress),rec?.viewedAt.map { date.string(from: $0) } ?? ""])
+                rows.append([name,(path as NSString).lastPathComponent,(path as NSString).deletingLastPathComponent,folder ? "画像フォルダ" : (path as NSString).pathExtension,bytes.map { String($0) } ?? "",state.title,String(position),String(total),String(progress),rec?.viewedAt.map { date.string(from: $0) } ?? "",(history.pathTags?[path] ?? []).sorted().joined(separator: ";")])
             }
         }
         return CSVExport.encode(rows)

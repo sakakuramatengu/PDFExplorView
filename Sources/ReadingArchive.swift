@@ -59,6 +59,8 @@ struct RootReadingHistory: Codable {
     var favorites: [FavoriteRecord]?
     var trackedFiles: [FavoriteRecord]?
     var readerWasOpen: Bool?
+    var tagNames: Set<String>?
+    var pathTags: [String: Set<String>]?
     var resumePath: String? { readerWasOpen == true ? lastOpened : nil }
 
     // Migrate history only when the destination does not already have a record.
@@ -89,6 +91,10 @@ struct RootReadingHistory: Codable {
             record.relativePath = target
             records[target] = record
             records.removeValue(forKey: path)
+        }
+        for path in Array((pathTags ?? [:]).keys) {
+            guard let target = destination(path), let tags = pathTags?.removeValue(forKey: path) else { continue }
+            pathTags?[target, default: []].formUnion(tags)
         }
         if let lastOpened, let target = destination(lastOpened) { self.lastOpened = target }
         if folder, let lastFolder {

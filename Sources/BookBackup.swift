@@ -39,6 +39,7 @@ struct BookBackupPayload: Codable {
               ["none","small","normal"].contains(display.gap) else { throw BookBackupError.invalid }
         for (id, history) in archive.roots {
             guard UUID(uuidString: id) != nil else { throw BookBackupError.invalid }
+            for path in (history.pathTags ?? [:]).keys { guard RelativePDFPath.components(path) != nil else { throw BookBackupError.invalid } }
             for (path, record) in history.records {
                 guard RelativePDFPath.components(path) != nil, path == record.relativePath,
                       record.pageIndex >= 0, record.pageCount >= 0,
@@ -75,6 +76,10 @@ struct BookBackupPayload: Codable {
                 }
                 return rows
             }
+            existing.tagNames = (existing.tagNames ?? []).union(imported.tagNames ?? [])
+            var tags = existing.pathTags ?? [:]
+            for (path, values) in imported.pathTags ?? [:] { tags[path, default: []].formUnion(values) }
+            existing.pathTags = tags
             existing.favorites = union(existing.favorites, imported.favorites)
             existing.trackedFiles = union(existing.trackedFiles, imported.trackedFiles)
             result.archive.roots[id] = existing
