@@ -1,0 +1,2 @@
+# Ver4.0.8
+Separate factual and personal tags; AniList status/format, cache version bump, exact tag names and verbatim evidence validation, empty selection allowed, status exclusivity in suggestions, existing status preserved. Exclude management category from AI and remove unverified keyword fallback. Fewer AI candidates; performance and semantic accuracy pending device testing. Evidence substring validation does not guarantee semantic relevance. build.yml unchanged.

@@ -62,6 +62,10 @@ struct TagEditor: View {
         url?.queryItems = [URLQueryItem(name: "q", value: TagInference.clean(titleQuery) + " 漫画 あらすじ")]
         return url?.url
     }
+    private func selectSuggestion(_ tag: String) {
+        if TagInference.statusTags.contains(tag) { suggested.subtract(TagInference.statusTags) }
+        suggested.insert(tag)
+    }
     private func searchWork() {
         lookup = true; lookupMessage = ""; analysisProgress = ""
         let title = TagInference.clean(titleQuery)
@@ -221,7 +225,7 @@ struct TagEditor: View {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 6)], spacing: 6) {
                             ForEach(store.tagNames.filter { inferredTags.contains($0) }, id: \.self) { tag in
                                 Button {
-                                    if suggested.contains(tag) { suggested.remove(tag) } else { suggested.insert(tag) }
+                                    if suggested.contains(tag) { suggested.remove(tag) } else { selectSuggestion(tag) }
                                 } label: {
                                     HStack(spacing: 4) {
                                         if suggested.contains(tag) { Image(systemName: "checkmark") }
@@ -237,12 +241,21 @@ struct TagEditor: View {
                         DisclosureGroup("不足タグを手動追加", isExpanded: $showAddTags) {
                             TextField("タグ検索", text: $addTagQuery)
                             ForEach(store.tagNames.filter { !inferredTags.contains($0) && (addTagQuery.isEmpty || $0.localizedCaseInsensitiveContains(addTagQuery)) }, id: \.self) { tag in
-                                Button(tag) { inferredTags.insert(tag); suggested.insert(tag) }.disabled(lookup)
+                                Button(tag) { inferredTags.insert(tag); selectSuggestion(tag) }.disabled(lookup)
                             }
                         }
                         Text("\(suggested.count)件を選択中").font(.caption)
+                        if let path, !store.tags(at: path).intersection(TagInference.statusTags).isEmpty { Text("登録済みの連載状況は維持します。変更はタグ選択画面で行ってください。").font(.caption) }
+                        DisclosureGroup("推定根拠・診断") { Text(lookupMessage).font(.caption) }
                         Button("選択したタグを追加する") {
-                            if let path { store.setTags(store.tags(at: path).union(suggested), at: path) }
+                            if let path {
+                                let existing = store.tags(at: path)
+                                var additions = suggested
+                                if !existing.intersection(TagInference.statusTags).isEmpty {
+                                    additions.subtract(TagInference.statusTags.subtracting(existing))
+                                }
+                                store.setTags(existing.union(additions), at: path)
+                            }
                             showResult = false
                         }.buttonStyle(.borderedProminent).disabled(suggested.isEmpty || lookup)
                     }
