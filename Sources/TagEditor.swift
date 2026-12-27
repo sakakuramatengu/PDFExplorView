@@ -4,6 +4,11 @@ import UIKit
 struct TagEditor: View {
     @ObservedObject var store: FolderStore
     let path: String?
+    @State private var isbnQuery = ""
+    @State private var searchISBN = false
+    @State private var browserURL: URL?
+    @State private var showBrowser = false
+    @State private var manualURL = ""
     @State private var name = ""
     @State private var category = "その他"
     @State private var editing: String?
@@ -72,7 +77,8 @@ struct TagEditor: View {
     }
     private func searchWork() {
         lookup = true; lookupMessage = ""; analysisProgress = ""
-        let title = TagInference.clean(titleQuery)
+        let title = searchISBN ? (TagInference.isbn(isbnQuery) ?? "") : TagInference.clean(titleQuery)
+        searchISBN = false
         let force = forceSearch
         forceSearch = false
         sourceWork = nil
@@ -124,8 +130,11 @@ struct TagEditor: View {
                     }
                 }
                 Section("作品情報・タグ推定") {
-                    TextField("作品名またはISBN", text: $titleQuery)
-                    Button { alternate = false; if skipWarning { searchWork() } else { networkWarning = true } } label: {
+                    TextField("作品名", text: $titleQuery)
+                    TextField("ISBN（10桁または13桁）", text: $isbnQuery).keyboardType(.asciiCapable).autocorrectionDisabled()
+                    Button("ISBNで検索する") { searchISBN = true; alternate = false; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || TagInference.isbn(isbnQuery) == nil)
+                    if !isbnQuery.isEmpty && TagInference.isbn(isbnQuery) == nil { Text("ISBNの桁数・チェック数字を確認してください。").font(.caption).foregroundStyle(.secondary) }
+                    Button { searchISBN = false; alternate = false; if skipWarning { searchWork() } else { networkWarning = true } } label: {
                         Label("AIでタグを推定する", systemImage: "sparkles").frame(maxWidth: .infinity)
                     }.buttonStyle(.borderedProminent).disabled(lookup || titleQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Text("ネットから作品情報を取得し、端末内でタグを推定します。").font(.caption).foregroundStyle(.secondary)
@@ -135,14 +144,14 @@ struct TagEditor: View {
                     Button("AIの動作状況を確認する") { aiDiagnostic = TagInference.aiStatus() }
                     if !aiDiagnostic.isEmpty { Text(aiDiagnostic).font(.caption); Button("AI診断をコピー") { UIPasteboard.general.string = aiDiagnostic } }
                     Button("別の情報源から検索する") { alternate = true; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
-                    if let webURL = webSearchURL { Link("ブラウザで作品のあらすじを探す", destination: webURL) }
-                    if let url = publisherSearchURL { Link("出版社・公式作品ページを探す", destination: url) }
+                    if let webURL = webSearchURL { Button("アプリ内ブラウザであらすじを探す") { browserURL = webURL; showBrowser = true } }
+                    if let url = publisherSearchURL { Button("出版社・公式作品ページを探す") { browserURL = url; showBrowser = true } }
                     Button("作品概要を手入力する") { showManual = true }.disabled(lookup)
                     }
                     if !lookupMessage.isEmpty {
                         Text(lookupMessage).font(.caption)
-                        if let webURL = webSearchURL { Link("ブラウザで作品情報を探す", destination: webURL) }
-                        if let url = publisherSearchURL { Link("出版社・公式作品ページを探す", destination: url) }
+                        if let webURL = webSearchURL { Button("アプリ内ブラウザで作品情報を探す") { browserURL = webURL; showBrowser = true } }
+                        if let url = publisherSearchURL { Button("出版社・公式作品ページを探す") { browserURL = url; showBrowser = true } }
                         Button("あらすじを入力して分析する") { showManual = true }.disabled(lookup)
                         Button("詳細をコピー") { UIPasteboard.general.string = lookupMessage }
                     }
@@ -185,9 +194,9 @@ struct TagEditor: View {
         .confirmationDialog("作品情報をネットから取得しますか？", isPresented: $networkWarning, titleVisibility: .visible) {
             Button("取得・推定する") { searchWork() }
             Button("取得する・次回から確認しない") { skipWarning = true; searchWork() }
-            Button("キャンセル", role: .cancel) { forceSearch = false }
+            Button("キャンセル", role: .cancel) { forceSearch = false; searchISBN = false }
         } message: {
-            Text("検索作品名をWikipedia、AniListまたは国立国会図書館に送信します。書籍ファイル、履歴、フォルダパスは送信しません。AI分析は端末内で行います。")
+            Text("検索作品名またはISBNをWikipedia、AniListまたは国立国会図書館に送信します。書籍ファイル、履歴、フォルダパスは送信しません。AI分析は端末内で行います。")
         }
         .sheet(isPresented: $showCandidates, onDismiss: {
             if let work = pendingWork { pendingWork = nil; analyze(work) }
@@ -198,6 +207,7 @@ struct TagEditor: View {
                         VStack(alignment: .leading) {
                             Text(work.title).font(.headline)
                             Text(work.source).font(.caption)
+                            if let detail = work.bibliographicDetail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                             Text(work.overview).lineLimit(3).font(.caption)
                         }
                     }
@@ -205,18 +215,29 @@ struct TagEditor: View {
                 .onAppear { pendingWork = nil }
             }
         }
+        .sheet(isPresented: $showBrowser, onDismiss: {
+            if !manualURL.isEmpty { showManual = true }
+        }) {
+            if let url = browserURL {
+                WorkWebBrowser(startURL: url) { link, excerpt in
+                    manualURL = link; manual = excerpt; showBrowser = false
+                }
+            }
+        }
         .sheet(isPresented: $showManual, onDismiss: {
+            manualURL = ""
             if let work = pendingWork { pendingWork = nil; analyze(work) }
         }) {
             NavigationStack {
                 Form {
-                    Text("Safariなどで作品概要をコピーし、下の入力欄に貼り付けてください。分析は端末内で行います。").font(.caption)
+                    Text("作品概要を確認・編集してください。必要ならブラウザでコピーした文章を貼り付けます。分析は端末内で行います。").font(.caption)
+                    if !manualURL.isEmpty { Text(manualURL).font(.caption) }
                     PasteButton(payloadType: String.self) { values in
                         if let value = values.first { manual = String(value.prefix(5000)) }
                     }
                     TextEditor(text: $manual).frame(minHeight: 180)
                     Button("端末内で分析") {
-                        pendingWork = TagInference.Work(title: titleQuery, overview: String(manual.prefix(5000)), source: "手入力", url: "")
+                        pendingWork = TagInference.Work(title: titleQuery, overview: String(manual.prefix(5000)), source: "手入力", url: manualURL)
                         showManual = false
                     }.disabled(manual.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.navigationTitle("作品概要入力").toolbar { Button("キャンセル") { pendingWork = nil; showManual = false } }

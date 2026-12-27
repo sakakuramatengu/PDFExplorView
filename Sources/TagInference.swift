@@ -36,6 +36,7 @@ enum TagInference {
         var status: String? = nil
         var format: String? = nil
         var supplementalURL: String? = nil
+        var bibliographicDetail: String? = nil
     }
     struct Result { let overview: String; let tags: [String]; let method: String; var additional: [String] = [] }
     static func clean(_ title: String) -> String {
@@ -241,11 +242,15 @@ enum TagInference {
         parser.shouldResolveExternalEntities = false
         parser.delegate = reader
         guard parser.parse() else { throw failure("国立国会図書館: XML解析エラー") }
-        return reader.rows.compactMap { row in
+        let records: [Work] = reader.rows.compactMap { row in
             guard let name = row["title"], (isbn(title) != nil || matches(name, title) || matches(name.replacingOccurrences(of: #"\s+[0-9０-９]+$"#, with: "", options: .regularExpression), title)), let link = row["link"], link.hasPrefix("https://ndlsearch.ndl.go.jp/") else { return nil }
             let body = ["書誌情報のみ（あらすじ未取得）", name, row["dc:creator"] ?? "", row["dc:publisher"] ?? "", row["dc:subject"] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
-            return Work(title: name, overview: body, source: "国立国会図書館", url: link)
+            var work = Work(title: name, overview: body, source: "国立国会図書館", url: link)
+            work.bibliographicDetail = [row["dc:creator"], row["dc:publisher"], row["dc:date"], row["dc:identifier"]].compactMap { $0 }.joined(separator: " / ")
+            return work
         }
+        var seen = Set<String>()
+        return records.filter { seen.insert(normalized($0.title) + "|" + ($0.bibliographicDetail ?? "")).inserted }
     }
     static func plain(_ text: String) -> String {
         text.replacingOccurrences(of: #"(?i)<br\s*/?>"#, with: "\n", options: .regularExpression)
