@@ -26,6 +26,9 @@ struct TagEditor: View {
     @State private var manual = ""
     @State private var sourceWork: TagInference.Work?
     @State private var alternate = false
+    @State private var forceSearch = false
+    @State private var aiDiagnostic = ""
+    @State private var pendingWork: TagInference.Work?
     private var expanded: Set<String> { Set(expandedText.components(separatedBy: "|")) }
     private func toggle(_ tag: String, path: String) {
         var values = store.tags(at: path)
@@ -51,9 +54,12 @@ struct TagEditor: View {
     private func searchWork() {
         lookup = true; lookupMessage = ""
         let title = TagInference.clean(titleQuery)
+        let force = forceSearch
+        forceSearch = false
+        sourceWork = nil
         Task {
             defer { lookup = false }
-            do { candidates = try await TagInference.search(title, alternate: alternate); showCandidates = true }
+            do { candidates = try await TagInference.search(title, alternate: alternate, force: force); showCandidates = true }
             catch { lookupMessage = error.localizedDescription }
         }
     }
@@ -74,6 +80,8 @@ struct TagEditor: View {
             if path == nil {
                 Section(editing == nil ? "タグ作成" : "タグ名称変更") {
                     Toggle("ネット通信の確認を省略", isOn: $skipWarning)
+                    Button("作品情報キャッシュを削除") { TagInference.clearCache(); lookupMessage = "キャッシュ削除済み" }
+                    if !lookupMessage.isEmpty { Text(lookupMessage) }
                     TextField("タグ名", text: $name)
                     TextField("分類（既存または新規）", text: $category)
                     Picker("既存分類", selection: $category) {
@@ -97,6 +105,9 @@ struct TagEditor: View {
                         Label("作品情報取得・AIタグ推定", systemImage: "sparkles")
                     }.disabled(lookup || titleQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if lookup { ProgressView("作品情報を分析中") }
+                    Button("強制再検索") { forceSearch = true; alternate = false; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
+                    Button("端末内AIの状態確認") { aiDiagnostic = TagInference.aiStatus() }
+                    if !aiDiagnostic.isEmpty { Text(aiDiagnostic).font(.caption); Button("AI診断をコピー") { UIPasteboard.general.string = aiDiagnostic } }
                     Button("AniListで検索") { alternate = true; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
                     Button("概要を手入力して分析") { showManual = true }.disabled(lookup)
                     if !lookupMessage.isEmpty {
@@ -140,38 +151,38 @@ struct TagEditor: View {
         .confirmationDialog("作品情報をネットから取得しますか？", isPresented: $networkWarning, titleVisibility: .visible) {
             Button("取得・推定する") { searchWork() }
             Button("取得する・次回から確認しない") { skipWarning = true; searchWork() }
-            Button("キャンセル", role: .cancel) {}
+            Button("キャンセル", role: .cancel) { forceSearch = false }
         } message: {
             Text("検索作品名をWikipediaまたはAniListに送信します。書籍ファイル、履歴、フォルダパスは送信しません。AI分析は端末内で行います。")
         }
         .sheet(isPresented: $showCandidates, onDismiss: {
-            if let work = sourceWork { sourceWork = nil; analyze(work) }
+            if let work = pendingWork { pendingWork = nil; analyze(work) }
         }) {
             NavigationStack {
                 List(candidates) { work in
-                    Button { sourceWork = work; showCandidates = false } label: {
+                    Button { pendingWork = work; showCandidates = false } label: {
                         VStack(alignment: .leading) {
                             Text(work.title).font(.headline)
                             Text(work.source).font(.caption)
                             Text(work.overview).lineLimit(3).font(.caption)
                         }
                     }
-                }.navigationTitle("作品候補").toolbar { Button("キャンセル") { sourceWork = nil; showCandidates = false } }
-                .onAppear { sourceWork = nil }
+                }.navigationTitle("作品候補").toolbar { Button("キャンセル") { pendingWork = nil; showCandidates = false } }
+                .onAppear { pendingWork = nil }
             }
         }
         .sheet(isPresented: $showManual, onDismiss: {
-            if let work = sourceWork { sourceWork = nil; analyze(work) }
+            if let work = pendingWork { pendingWork = nil; analyze(work) }
         }) {
             NavigationStack {
                 Form {
                     TextEditor(text: $manual).frame(minHeight: 180)
                     Button("端末内で分析") {
-                        sourceWork = TagInference.Work(title: titleQuery, overview: manual, source: "手入力", url: "")
+                        pendingWork = TagInference.Work(title: titleQuery, overview: manual, source: "手入力", url: "")
                         showManual = false
                     }.disabled(manual.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }.navigationTitle("作品概要入力").toolbar { Button("キャンセル") { sourceWork = nil; showManual = false } }
-                .onAppear { sourceWork = nil }
+                }.navigationTitle("作品概要入力").toolbar { Button("キャンセル") { pendingWork = nil; showManual = false } }
+                .onAppear { pendingWork = nil }
             }
         }
         .sheet(isPresented: $showResult) {

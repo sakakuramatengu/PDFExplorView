@@ -16,6 +16,33 @@ enum TagInference {
             .replacingOccurrences(of: #"\s*(第\s*\d+\s*巻|[vV]ol\.?\s*\d+)\s*$"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    static func normalized(_ title: String) -> String {
+        let base = clean(title).replacingOccurrences(of: #"\s*[（(](漫画|マンガ|アニメ|小説)[）)]$"#, with: "", options: .regularExpression)
+        return base.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "ja_JP")).unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map { String($0) }.joined()
+    }
+    static func matches(_ name: String, _ title: String) -> Bool {
+        let a = normalized(name), b = normalized(title)
+        return !a.isEmpty && a == b
+    }
+    static func clearCache() {
+        let d = UserDefaults.standard
+        for key in d.stringArray(forKey: "bookex.metadata.keys") ?? [] { d.removeObject(forKey: key) }
+        d.removeObject(forKey: "bookex.metadata.keys")
+    }
+    static func aiStatus() -> String {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            switch SystemLanguageModel.default.availability {
+            case .available: return "Apple端末内AI利用可能"
+            case .unavailable(let reason): return "Apple端末内AI利用不可: " + String(describing: reason)
+            @unknown default: return "Apple端末内AI状態不明"
+            }
+        }
+        return "iOS 26以上が必要"
+        #else
+        return "ビルドSDKにFoundationModelsなし"
+        #endif
+    }
     static func json(_ request: URLRequest, source: String) async throws -> [String: Any] {
         let (data, response) = try await URLSession.shared.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? -1
@@ -26,17 +53,22 @@ enum TagInference {
     static func failure(_ message: String) -> NSError {
         NSError(domain: "BookExView", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
-    static func wiki(_ title: String) async throws -> [Work] {
+    static func wiki(_ title: String, exact: Bool = true) async throws -> [Work] {
         var url = URLComponents(string: "https://ja.wikipedia.org/w/api.php")!
         url.queryItems = ["action":"query","generator":"search","gsrsearch":title,"gsrnamespace":"0","gsrlimit":"5","prop":"extracts|info","explaintext":"1","exchars":"5000","inprop":"url","format":"json","formatversion":"2"].map { URLQueryItem(name: $0.key, value: $0.value) }
+        if exact {
+            url.queryItems = url.queryItems?.filter { !["generator","gsrsearch","gsrnamespace","gsrlimit"].contains($0.name) }
+            url.queryItems?.append(contentsOf: [URLQueryItem(name: "titles", value: title), URLQueryItem(name: "redirects", value: "1")])
+        }
         var req = URLRequest(url: url.url!)
         req.timeoutInterval = 20
-        req.setValue("BookExView/4.0.3 (iOS manga reader; interactive metadata lookup)", forHTTPHeaderField: "User-Agent")
+        req.setValue("BookExView/4.0.4 (iOS manga reader; interactive metadata lookup)", forHTTPHeaderField: "User-Agent")
         let obj = try await json(req, source: "Wikipedia")
         let query = obj["query"] as? [String: Any]
         let pages = query?["pages"] as? [[String: Any]] ?? []
         return pages.sorted { ($0["index"] as? Int ?? 999) < ($1["index"] as? Int ?? 999) }.compactMap { page in
             guard let name = page["title"] as? String, let body = page["extract"] as? String, !body.isEmpty, let link = page["fullurl"] as? String else { return nil }
+            guard matches(name, title) else { return nil }
             return Work(title: name, overview: body, source: "Wikipedia", url: link)
         }
     }
@@ -45,7 +77,7 @@ enum TagInference {
         req.httpMethod = "POST"
         req.timeoutInterval = 20
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["query":"query ($search: String) { Page(perPage: 5) { media(search: $search, type: MANGA) { title { native romaji } description(asHtml: false) siteUrl } } }","variables":["search":title]])
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["query":"query ($search: String) { Page(perPage: 5) { media(search: $search, type: MANGA) { title { native romaji english } synonyms description(asHtml: false) siteUrl } } }","variables":["search":title]])
         let obj = try await json(req, source: "AniList")
         if obj["errors"] != nil { throw failure("AniList GraphQL エラー") }
         let data = obj["data"] as? [String: Any]
@@ -54,16 +86,19 @@ enum TagInference {
         return media.compactMap { item in
             let names = item["title"] as? [String: Any]
             guard let name = (names?["native"] as? String) ?? (names?["romaji"] as? String), let body = item["description"] as? String, !body.isEmpty, let link = item["siteUrl"] as? String else { return nil }
+            let aliases = (names?.values.compactMap { $0 as? String } ?? []) + (item["synonyms"] as? [String] ?? [])
+            guard aliases.contains(where: { matches($0, title) }) else { return nil }
             return Work(title: name, overview: String(body.prefix(5000)), source: "AniList", url: link)
         }
     }
-    static func search(_ title: String, alternate: Bool = false) async throws -> [Work] {
-        let key = "bookex.metadata.v1." + (alternate ? "ani." : "wiki.") + title
-        if let data = UserDefaults.standard.data(forKey: key), let cached = try? JSONDecoder().decode([Work].self, from: data), !cached.isEmpty { return cached }
+    static func search(_ title: String, alternate: Bool = false, force: Bool = false) async throws -> [Work] {
+        let key = "bookex.metadata.v2." + (alternate ? "ani." : "wiki.") + title
+        guard !normalized(title).isEmpty else { throw failure("作品名を入力してください。") }
+        if !force, let data = UserDefaults.standard.data(forKey: key), let cached = try? JSONDecoder().decode([Work].self, from: data), !cached.isEmpty { return cached }
         var errors: [String] = []
         var works: [Work] = []
         if !alternate {
-            do { works = try await wiki(title) } catch { errors.append(error.localizedDescription) }
+            do { works = try await wiki(title); if works.isEmpty { works = try await wiki(title, exact: false) }; if works.isEmpty { errors.append("Wikipedia: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
         }
         if works.isEmpty {
             do { works = try await ani(title) } catch { errors.append(error.localizedDescription) }
@@ -80,7 +115,7 @@ enum TagInference {
     }
     static func analyze(_ work: Work, tags: [String]) async -> Result {
         let overview = String((work.title + "\n" + work.overview).prefix(5000))
-        var reason = "端末内AI非対応"
+        var reason = aiStatus()
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *), SystemLanguageModel.default.isAvailable {
             do {
