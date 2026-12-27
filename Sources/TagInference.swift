@@ -77,8 +77,33 @@ enum TagInference {
         return "ビルドSDKにFoundationModelsなし"
         #endif
     }
+    private static let metadataSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+    static func isbn(_ input: String) -> String? {
+        let value = input.folding(options: .widthInsensitive, locale: nil).uppercased().filter { !$0.isWhitespace && $0 != "-" }
+        let digits = Array(value)
+        if digits.count == 13, value.hasPrefix("978") || value.hasPrefix("979") {
+            let numbers = digits.compactMap { $0.wholeNumberValue }
+            guard numbers.count == 13, numbers.enumerated().reduce(0, { $0 + $1.element * ($1.offset % 2 == 0 ? 1 : 3) }) % 10 == 0 else { return nil }
+            return value
+        }
+        if digits.count == 10 {
+            var sum = 0
+            for (i, digit) in digits.enumerated() {
+                guard let n = (i == 9 && digit == "X" ? 10 : digit.wholeNumberValue) else { return nil }
+                sum += n * (10 - i)
+            }
+            if sum % 11 == 0 { return value }
+        }
+        return nil
+    }
     static func json(_ request: URLRequest, source: String) async throws -> [String: Any] {
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await metadataSession.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard code == 200 else { throw failure(source + " HTTP " + String(code)) }
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw failure(source + " 応答形式エラー") }
@@ -95,8 +120,8 @@ enum TagInference {
             url.queryItems?.append(contentsOf: [URLQueryItem(name: "titles", value: title), URLQueryItem(name: "redirects", value: "1")])
         }
         var req = URLRequest(url: url.url!)
-        req.timeoutInterval = 20
-        req.setValue("BookExView/4.0.9 (iOS manga reader; interactive metadata lookup)", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 10
+        req.setValue("BookExView/4.0.11 (iOS manga reader; interactive metadata lookup)", forHTTPHeaderField: "User-Agent")
         let obj = try await json(req, source: "Wikipedia")
         let query = obj["query"] as? [String: Any]
         let pages = query?["pages"] as? [[String: Any]] ?? []
@@ -125,7 +150,7 @@ enum TagInference {
     static func ani(_ title: String) async throws -> [Work] {
         var req = URLRequest(url: URL(string: "https://graphql.anilist.co")!)
         req.httpMethod = "POST"
-        req.timeoutInterval = 20
+        req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["query":"query ($search: String) { Page(perPage: 5) { media(search: $search, type: MANGA) { title { native romaji english } synonyms description(asHtml: false) siteUrl status format } } }","variables":["search":title]])
         let obj = try await json(req, source: "AniList")
@@ -142,6 +167,11 @@ enum TagInference {
         }
     }
     static func search(_ title: String, alternate: Bool = false, force: Bool = false) async throws -> [Work] {
+        if let number = isbn(title) {
+            let works = try await ndl(number)
+            guard !works.isEmpty else { throw failure("国立国会図書館: ISBN一致なし") }
+            return works
+        }
         let key = "bookex.metadata.v5." + (alternate ? "ani." : "wiki.") + title
         guard !normalized(title).isEmpty else { throw failure("作品名を入力してください。") }
         if !force, let data = UserDefaults.standard.data(forKey: key), let cached = try? JSONDecoder().decode([Work].self, from: data), !cached.isEmpty { return cached }
@@ -199,18 +229,20 @@ enum TagInference {
     }
     static func ndl(_ title: String) async throws -> [Work] {
         var url = URLComponents(string: "https://ndlsearch.ndl.go.jp/api/opensearch")!
-        url.queryItems = [URLQueryItem(name: "title", value: title), URLQueryItem(name: "dpid", value: "iss-ndl-opac-national"), URLQueryItem(name: "cnt", value: "10")]
+        url.queryItems = [URLQueryItem(name: isbn(title) == nil ? "title" : "isbn", value: isbn(title) ?? title), URLQueryItem(name: "dpid", value: "iss-ndl-opac"), URLQueryItem(name: "cnt", value: "10")]
         var request = URLRequest(url: url.url!)
-        request.timeoutInterval = 15
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 2_000_000 else { throw failure("国立国会図書館: 応答エラー") }
+        request.timeoutInterval = 10
+        let (data, response) = try await metadataSession.data(for: request)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+        guard code == 200 else { throw failure("国立国会図書館: HTTP " + String(code)) }
+        guard data.count <= 2_000_000 else { throw failure("国立国会図書館: 応答サイズ超過") }
         let reader = RSSReader()
         let parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false
         parser.delegate = reader
         guard parser.parse() else { throw failure("国立国会図書館: XML解析エラー") }
         return reader.rows.compactMap { row in
-            guard let name = row["title"], matches(name, title), let link = row["link"], link.hasPrefix("https://ndlsearch.ndl.go.jp/") else { return nil }
+            guard let name = row["title"], (isbn(title) != nil || matches(name, title) || matches(name.replacingOccurrences(of: #"\s+[0-9０-９]+$"#, with: "", options: .regularExpression), title)), let link = row["link"], link.hasPrefix("https://ndlsearch.ndl.go.jp/") else { return nil }
             let body = ["書誌情報のみ（あらすじ未取得）", name, row["dc:creator"] ?? "", row["dc:publisher"] ?? "", row["dc:subject"] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
             return Work(title: name, overview: body, source: "国立国会図書館", url: link)
         }
