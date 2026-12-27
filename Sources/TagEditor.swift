@@ -12,7 +12,7 @@ struct TagEditor: View {
     @State private var query = ""
     @State private var onlySelected = false
     @AppStorage("bookex.tagExpanded") private var expandedText = "ジャンル|主人公の属性"
-    @AppStorage("bookex.tagNetworkConfirmed") private var skipWarning = false
+    @AppStorage("bookex.tagNetworkConfirmed.v2") private var skipWarning = false
     @State private var networkWarning = false
     @State private var lookup = false
     @State private var titleQuery = ""
@@ -53,6 +53,11 @@ struct TagEditor: View {
                 }.buttonStyle(.plain)
             }
         }
+    }
+    private var webSearchURL: URL? {
+        var url = URLComponents(string: "https://www.google.com/search")
+        url?.queryItems = [URLQueryItem(name: "q", value: TagInference.clean(titleQuery) + " 漫画 あらすじ")]
+        return url?.url
     }
     private func searchWork() {
         lookup = true; lookupMessage = ""
@@ -117,10 +122,13 @@ struct TagEditor: View {
                     Button("AIの動作状況を確認する") { aiDiagnostic = TagInference.aiStatus() }
                     if !aiDiagnostic.isEmpty { Text(aiDiagnostic).font(.caption); Button("AI診断をコピー") { UIPasteboard.general.string = aiDiagnostic } }
                     Button("別の情報源から検索する") { alternate = true; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
+                    if let webURL = webSearchURL { Link("ブラウザで作品のあらすじを探す", destination: webURL) }
                     Button("作品概要を手入力する") { showManual = true }.disabled(lookup)
                     }
                     if !lookupMessage.isEmpty {
                         Text(lookupMessage).font(.caption)
+                        if let webURL = webSearchURL { Link("ブラウザで作品情報を探す", destination: webURL) }
+                        Button("あらすじを入力して分析する") { showManual = true }.disabled(lookup)
                         Button("詳細をコピー") { UIPasteboard.general.string = lookupMessage }
                     }
                 }
@@ -164,7 +172,7 @@ struct TagEditor: View {
             Button("取得する・次回から確認しない") { skipWarning = true; searchWork() }
             Button("キャンセル", role: .cancel) { forceSearch = false }
         } message: {
-            Text("検索作品名をWikipediaまたはAniListに送信します。書籍ファイル、履歴、フォルダパスは送信しません。AI分析は端末内で行います。")
+            Text("検索作品名をWikipedia、AniListまたは国立国会図書館に送信します。書籍ファイル、履歴、フォルダパスは送信しません。AI分析は端末内で行います。")
         }
         .sheet(isPresented: $showCandidates, onDismiss: {
             if let work = pendingWork { pendingWork = nil; analyze(work) }
@@ -202,6 +210,7 @@ struct TagEditor: View {
                     Section("推定タグ") {
                         if let work = sourceWork { Text(work.title).font(.headline) }
                         if inferredTags.isEmpty { Text("推定できるタグがありませんでした。").foregroundStyle(.secondary) }
+                        if sourceWork?.source == "国立国会図書館" { Text("書誌情報のみです。あらすじを入力して分析してください。").font(.caption) }
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 6)], spacing: 6) {
                             ForEach(store.tagNames.filter { inferredTags.contains($0) }, id: \.self) { tag in
                                 Button {

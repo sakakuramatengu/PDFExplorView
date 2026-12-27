@@ -1,0 +1,2 @@
+# Ver4.0.6
+Subtitle matching and retry, NDL national bibliography OpenSearch fallback (bibliographic facts only, no inferred tags or cache), explicit browser search and manual synopsis. Network consent reset. No automatic retailer scraping or paid search API. NDL https://ndlsearch.ndl.go.jp/help/api and openBD https://openbd.jp/terms/ reviewed; commercial terms and AniList terms require release review. build.yml unchanged. Device verification pending.

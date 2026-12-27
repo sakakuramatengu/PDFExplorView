@@ -20,9 +20,16 @@ enum TagInference {
         let base = clean(title).replacingOccurrences(of: #"\s*[（(](漫画|マンガ|アニメ|小説)[）)]$"#, with: "", options: .regularExpression)
         return base.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "ja_JP")).unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map { String($0) }.joined()
     }
+    static func mainTitle(_ title: String) -> String {
+        let value = clean(title)
+        let parts = value.components(separatedBy: CharacterSet(charactersIn: "～〜~―—"))
+        return parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? value
+    }
     static func matches(_ name: String, _ title: String) -> Bool {
         let a = normalized(name), b = normalized(title)
-        return !a.isEmpty && a == b
+        if !a.isEmpty && a == b { return true }
+        let x = normalized(mainTitle(name)), y = normalized(mainTitle(title))
+        return x.count >= 5 && x == y
     }
     static func clearCache() {
         let d = UserDefaults.standard
@@ -62,7 +69,7 @@ enum TagInference {
         }
         var req = URLRequest(url: url.url!)
         req.timeoutInterval = 20
-        req.setValue("BookExView/4.0.4 (iOS manga reader; interactive metadata lookup)", forHTTPHeaderField: "User-Agent")
+        req.setValue("BookExView/4.0.6 (iOS manga reader; interactive metadata lookup)", forHTTPHeaderField: "User-Agent")
         let obj = try await json(req, source: "Wikipedia")
         let query = obj["query"] as? [String: Any]
         let pages = query?["pages"] as? [[String: Any]] ?? []
@@ -92,19 +99,22 @@ enum TagInference {
         }
     }
     static func search(_ title: String, alternate: Bool = false, force: Bool = false) async throws -> [Work] {
-        let key = "bookex.metadata.v2." + (alternate ? "ani." : "wiki.") + title
+        let key = "bookex.metadata.v3." + (alternate ? "ani." : "wiki.") + title
         guard !normalized(title).isEmpty else { throw failure("作品名を入力してください。") }
         if !force, let data = UserDefaults.standard.data(forKey: key), let cached = try? JSONDecoder().decode([Work].self, from: data), !cached.isEmpty { return cached }
         var errors: [String] = []
         var works: [Work] = []
         if !alternate {
-            do { works = try await wiki(title); if works.isEmpty { works = try await wiki(title, exact: false) }; if works.isEmpty { errors.append("Wikipedia: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
+            do { works = try await wiki(title); if works.isEmpty { works = try await wiki(title, exact: false) }; if works.isEmpty && mainTitle(title) != title { works = try await wiki(mainTitle(title), exact: false) }; if works.isEmpty { errors.append("Wikipedia: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
         }
         if works.isEmpty {
-            do { works = try await ani(title) } catch { errors.append(error.localizedDescription) }
+            do { works = try await ani(title); if works.isEmpty && mainTitle(title) != title { works = try await ani(mainTitle(title)) }; if works.isEmpty { errors.append("AniList: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
+        }
+        if works.isEmpty {
+            do { works = try await ndl(title); if works.isEmpty && mainTitle(title) != title { works = try await ndl(mainTitle(title)) }; if works.isEmpty { errors.append("国立国会図書館: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
         }
         guard !works.isEmpty else { throw failure((errors + ["作品情報が見つかりません。"]).joined(separator: "\n")) }
-        if let data = try? JSONEncoder().encode(works) {
+        if !works.contains(where: { $0.source == "国立国会図書館" }), let data = try? JSONEncoder().encode(works) {
             let defaults = UserDefaults.standard
             var keys = defaults.stringArray(forKey: "bookex.metadata.keys") ?? []
             keys.removeAll { $0 == key }; keys.append(key)
@@ -113,8 +123,46 @@ enum TagInference {
         }
         return works
     }
+    private final class RSSReader: NSObject, XMLParserDelegate {
+        var rows: [[String: String]] = []
+        private var row: [String: String]?
+        private var field = ""
+        private var value = ""
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName: String?, attributes attributeDict: [String: String]) {
+            if elementName == "item" { row = [:] }
+            field = elementName; value = ""
+        }
+        func parser(_ parser: XMLParser, foundCharacters string: String) { value += string }
+        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
+            if elementName == "item" { if let row { rows.append(row) }; row = nil }
+            else if field == elementName, row != nil {
+                let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !v.isEmpty { row?[elementName] = v }
+            }
+            field = ""; value = ""
+        }
+    }
+    static func ndl(_ title: String) async throws -> [Work] {
+        var url = URLComponents(string: "https://ndlsearch.ndl.go.jp/api/opensearch")!
+        url.queryItems = [URLQueryItem(name: "title", value: title), URLQueryItem(name: "dpid", value: "iss-ndl-opac-national"), URLQueryItem(name: "cnt", value: "10")]
+        var request = URLRequest(url: url.url!)
+        request.timeoutInterval = 15
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 2_000_000 else { throw failure("国立国会図書館: 応答エラー") }
+        let reader = RSSReader()
+        let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = reader
+        guard parser.parse() else { throw failure("国立国会図書館: XML解析エラー") }
+        return reader.rows.compactMap { row in
+            guard let name = row["title"], matches(name, title), let link = row["link"], link.hasPrefix("https://ndlsearch.ndl.go.jp/") else { return nil }
+            let body = ["書誌情報のみ（あらすじ未取得）", name, row["dc:creator"] ?? "", row["dc:publisher"] ?? "", row["dc:subject"] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+            return Work(title: name, overview: body, source: "国立国会図書館", url: link)
+        }
+    }
     static func analyze(_ work: Work, tags: [String]) async -> Result {
         let overview = String((work.title + "\n" + work.overview).prefix(5000))
+        if work.source == "国立国会図書館" { return Result(overview: overview, tags: [], method: "書誌情報のみ取得。あらすじを手入力して分析してください。") }
         var reason = aiStatus()
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *), SystemLanguageModel.default.isAvailable {
