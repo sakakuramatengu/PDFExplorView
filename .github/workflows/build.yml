@@ -16,6 +16,20 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+      - name: Select Foundation Models compatible Xcode
+        run: |
+          set -e
+          for app in $(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -Vr); do
+            if [ -d "$app/Contents/Developer" ]; then
+              sudo xcode-select -s "$app/Contents/Developer"
+              break
+            fi
+          done
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK: $sdk"
+          test "${sdk%%.*}" -ge 26
+          test -d "$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/FoundationModels.framework"
       - name: Identify SDK and compiler
         id: sdk
         run: echo "key=$( { xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; xcrun --sdk iphoneos clang --version; } | shasum -a 256 | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"

@@ -29,6 +29,9 @@ struct TagEditor: View {
     @State private var forceSearch = false
     @State private var aiDiagnostic = ""
     @State private var pendingWork: TagInference.Work?
+    @State private var showOptions = false
+    @State private var showSourceDetails = false
+    @State private var inferredTags: Set<String> = []
     private var expanded: Set<String> { Set(expandedText.components(separatedBy: "|")) }
     private func toggle(_ tag: String, path: String) {
         var values = store.tags(at: path)
@@ -69,7 +72,8 @@ struct TagEditor: View {
         Task {
             defer { lookup = false }
             let result = await TagInference.analyze(work, tags: tags)
-            overview = result.overview; suggested = Set(result.tags); lookupMessage = result.method
+            overview = result.overview; suggested = Set(result.tags); inferredTags = suggested; lookupMessage = result.method
+            showSourceDetails = false
             showResult = true
         }
     }
@@ -100,20 +104,27 @@ struct TagEditor: View {
                         Text("よく使うタグ").font(.caption).foregroundStyle(.secondary)
                         chips(store.frequentTags, path: path)
                     }
+                }
+                Section("作品情報・タグ推定") {
                     TextField("検索する作品名", text: $titleQuery)
                     Button { alternate = false; if skipWarning { searchWork() } else { networkWarning = true } } label: {
-                        Label("作品情報取得・AIタグ推定", systemImage: "sparkles")
-                    }.disabled(lookup || titleQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Label("AIでタグを推定する", systemImage: "sparkles").frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent).disabled(lookup || titleQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Text("ネットから作品情報を取得し、端末内でタグを推定します。").font(.caption).foregroundStyle(.secondary)
                     if lookup { ProgressView("作品情報を分析中") }
-                    Button("強制再検索") { forceSearch = true; alternate = false; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
-                    Button("端末内AIの状態確認") { aiDiagnostic = TagInference.aiStatus() }
+                    DisclosureGroup("詳細オプション", isExpanded: $showOptions) {
+                    Button("作品情報を再取得する") { forceSearch = true; alternate = false; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
+                    Button("AIの動作状況を確認する") { aiDiagnostic = TagInference.aiStatus() }
                     if !aiDiagnostic.isEmpty { Text(aiDiagnostic).font(.caption); Button("AI診断をコピー") { UIPasteboard.general.string = aiDiagnostic } }
-                    Button("AniListで検索") { alternate = true; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
-                    Button("概要を手入力して分析") { showManual = true }.disabled(lookup)
+                    Button("別の情報源から検索する") { alternate = true; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
+                    Button("作品概要を手入力する") { showManual = true }.disabled(lookup)
+                    }
                     if !lookupMessage.isEmpty {
                         Text(lookupMessage).font(.caption)
                         Button("詳細をコピー") { UIPasteboard.general.string = lookupMessage }
                     }
+                }
+                Section {
                     Toggle("選択済みのみ表示", isOn: $onlySelected)
                 }
             }
@@ -188,23 +199,40 @@ struct TagEditor: View {
         .sheet(isPresented: $showResult) {
             NavigationStack {
                 Form {
-                    Section("取得した作品情報") {
-                        if let work = sourceWork {
-                            Text(work.source)
-                            if let url = URL(string: work.url), !work.url.isEmpty { Link("参照元を開く", destination: url); Text(work.url).font(.caption) }
-                            if work.source == "Wikipedia" { Text("Wikipedia contributors / CC BY-SA 4.0").font(.caption) }
+                    Section("推定タグ") {
+                        if let work = sourceWork { Text(work.title).font(.headline) }
+                        if inferredTags.isEmpty { Text("推定できるタグがありませんでした。").foregroundStyle(.secondary) }
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 6)], spacing: 6) {
+                            ForEach(store.tagNames.filter { inferredTags.contains($0) }, id: \.self) { tag in
+                                Button {
+                                    if suggested.contains(tag) { suggested.remove(tag) } else { suggested.insert(tag) }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        if suggested.contains(tag) { Image(systemName: "checkmark") }
+                                        Text(tag).font(.caption)
+                                    }.frame(maxWidth: .infinity, minHeight: 36)
+                                    .background(suggested.contains(tag) ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.09))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }.buttonStyle(.plain)
+                            }
                         }
-                        Text(lookupMessage).font(.caption)
-                        Text(overview)
+                        Text("\(suggested.count)件を選択中").font(.caption)
+                        Button("選択したタグを追加する") {
+                            if let path { store.setTags(store.tags(at: path).union(suggested), at: path) }
+                            showResult = false
+                        }.buttonStyle(.borderedProminent).disabled(suggested.isEmpty)
                     }
-                    Section("推定タグ（確認して選択）") {
-                        ForEach(store.tagNames.filter { suggested.contains($0) || store.tags(at: path ?? "").contains($0) }, id: \.self) { tag in
-                            Toggle(tag, isOn: Binding(get: { suggested.contains(tag) }, set: { if $0 { suggested.insert(tag) } else { suggested.remove(tag) } }))
+                    Section("作品情報") {
+                        Text(String((sourceWork?.overview ?? overview).prefix(350)))
+                        DisclosureGroup("取得した作品情報の詳細", isExpanded: $showSourceDetails) {
+                            if let work = sourceWork {
+                                Text("情報取得元: " + work.source)
+                                if let url = URL(string: work.url), !work.url.isEmpty { Link("参照元を開く", destination: url) }
+                                if work.source == "Wikipedia" { Text("Wikipedia contributors / CC BY-SA 4.0").font(.caption) }
+                            }
+                            Text(lookupMessage).font(.caption)
+                            Text(overview)
                         }
-                    }
-                    Button("既存タグに追加") {
-                        if let path { store.setTags(store.tags(at: path).union(suggested), at: path) }
-                        showResult = false
                     }
                 }.navigationTitle("推定結果").toolbar { Button("キャンセル") { showResult = false } }
             }

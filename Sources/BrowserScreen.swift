@@ -798,7 +798,8 @@ struct BrowserScreen: View {
                            missing: missing, isFavorite: favorite != nil, assetRevision: store.assetRevision,
                            assetsActive: isActive && !store.isBusy, lightweightNAS: store.lightweightNAS, availableWidth: availableWidth,
                            editing: editing?.id == row.id, renameText: $renameText,
-                           saveName: { commitRename(row.entry) }, cancelName: { editing = nil }) {
+                           saveName: { commitRename(row.entry) }, cancelName: { editing = nil },
+                           editTags: isBrowse && !selecting && !missing && row.entry.isFolder ? { tagTarget = row.entry } : nil) {
             guard editing == nil else { return }
             dragMove = nil
             if selecting { if selected.contains(row.id) { selected.remove(row.id) } else { selected.insert(row.id) } }
@@ -1043,6 +1044,7 @@ private struct BrowserCell: View {
     @Binding var renameText: String
     let saveName: () -> Void
     let cancelName: () -> Void
+    let editTags: (() -> Void)?
     let open: () -> Void
     @State private var image: UIImage?
     @State private var count: Int?
@@ -1224,6 +1226,16 @@ private struct BrowserCell: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("名前の全文を表示")
+            }
+            if let editTags {
+                let tagged = store.relativePath(for: entry).map { !store.tags(at: $0).isEmpty } ?? false
+                Button(action: editTags) {
+                    Image(systemName: tagged ? "tag.fill" : "tag")
+                        .font(.system(size: grid ? 12 : 15))
+                        .foregroundStyle(tagged ? Color.accentColor : Color.secondary)
+                        .frame(width: grid ? 28 : 36, height: grid ? 28 : 44)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(tagged ? "登録済みタグを編集" : "タグを登録")
             }
         }
     }
