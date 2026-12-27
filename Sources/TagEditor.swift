@@ -32,6 +32,8 @@ struct TagEditor: View {
     @State private var showOptions = false
     @State private var showSourceDetails = false
     @State private var inferredTags: Set<String> = []
+    @State private var extraTags: Set<String> = []
+    @State private var factTags: Set<String> = []
     @State private var analysisProgress = ""
     @State private var addTagQuery = ""
     @State private var showAddTags = false
@@ -86,7 +88,7 @@ struct TagEditor: View {
         Task {
             defer { lookup = false }
             let result = await TagInference.analyze(work, tags: tags, master: master) { analysisProgress = $0 }
-            overview = result.overview; suggested = Set(result.tags); inferredTags = suggested; lookupMessage = result.method
+            overview = result.overview; suggested = Set(result.tags); extraTags = Set(result.additional); factTags = TagInference.facts(work, tags: tags); inferredTags = suggested.union(extraTags); lookupMessage = result.method
             showSourceDetails = false
             showResult = true
         }
@@ -221,21 +223,27 @@ struct TagEditor: View {
                         if inferredTags.isEmpty { Text("推定できるタグがありませんでした。").foregroundStyle(.secondary) }
                         if sourceWork?.source == "国立国会図書館" { Text("書誌情報のみです。あらすじを入力して分析してください。").font(.caption) }
                         if lookup { ProgressView(analysisProgress) }
-                        if !inferredTags.isEmpty {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 6)], spacing: 6) {
-                            ForEach(store.tagNames.filter { inferredTags.contains($0) }, id: \.self) { tag in
-                                Button {
-                                    if suggested.contains(tag) { suggested.remove(tag) } else { selectSuggestion(tag) }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        if suggested.contains(tag) { Image(systemName: "checkmark") }
-                                        Text(tag).font(.caption)
-                                    }.frame(maxWidth: .infinity, minHeight: 36)
-                                    .background(suggested.contains(tag) ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.09))
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                }.buttonStyle(.plain)
+                        ForEach(["作品の基本情報", "AI推定・有力候補", "AI推定・追加候補"], id: \.self) { group in
+                            let groupTags = store.tagNames.filter { tag in
+                                inferredTags.contains(tag) && (group == "作品の基本情報" ? factTags.contains(tag) : group == "AI推定・追加候補" ? extraTags.contains(tag) : !factTags.contains(tag) && !extraTags.contains(tag))
                             }
-                        }
+                            if !groupTags.isEmpty {
+                                Text(group).font(.caption).foregroundStyle(.secondary)
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 6)], spacing: 6) {
+                                    ForEach(groupTags, id: \.self) { tag in
+                                        Button {
+                                            if suggested.contains(tag) { suggested.remove(tag) } else { selectSuggestion(tag) }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                if suggested.contains(tag) { Image(systemName: "checkmark") }
+                                                Text(tag).font(.caption)
+                                            }.frame(maxWidth: .infinity, minHeight: 36)
+                                            .background(suggested.contains(tag) ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.09))
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        }.buttonStyle(.plain).disabled(lookup)
+                                    }
+                                }
+                            }
                         }
                         Button("AIで再推定する") { if let work = sourceWork { analyze(work) } }.disabled(lookup || sourceWork == nil)
                         DisclosureGroup("不足タグを手動追加", isExpanded: $showAddTags) {
@@ -265,7 +273,8 @@ struct TagEditor: View {
                             if let work = sourceWork {
                                 Text("情報取得元: " + work.source)
                                 if let url = URL(string: work.url), !work.url.isEmpty { Link("参照元を開く", destination: url) }
-                                if work.source == "Wikipedia" { Text("Wikipedia contributors / CC BY-SA 4.0").font(.caption) }
+                                if let link = work.supplementalURL, let url = URL(string: link) { Link("補完情報の参照元を開く", destination: url) }
+                                if work.source.contains("Wikipedia") { Text("Wikipedia contributors / CC BY-SA 4.0").font(.caption) }
                             }
                             Text(lookupMessage).font(.caption)
                             Button("診断情報をコピー") { UIPasteboard.general.string = lookupMessage }
