@@ -1,0 +1,2 @@
+# Ver4.0.18
+Replace per-category double inference with feature extraction and bounded tag mapping (two AI calls, optional translation). Normalize evidence, reject malformed quotes, add conservative semantic hints and offline fallback, clean Wikipedia text, show elapsed time and concise diagnostics. Preserve data schema, deployment target, bundle ID and workflow. Accuracy and 5–15 second target require device verification. Semantic validation remains heuristic; no claim of complete coverage.
