@@ -142,7 +142,7 @@ enum TagInference {
         let obj = try await json(req, source: "Wikipedia")
         let query = obj["query"] as? [String: Any]
         let pages = query?["pages"] as? [[String: Any]] ?? []
-        let initial = pages.sorted { ($0["index"] as? Int ?? 999) < ($1["index"] as? Int ?? 999) }.compactMap { page in
+        let initial: [Work] = pages.sorted { ($0["index"] as? Int ?? 999) < ($1["index"] as? Int ?? 999) }.compactMap { page in
             guard let name = page["title"] as? String, let body = page["extract"] as? String, !body.isEmpty, let link = page["fullurl"] as? String else { return nil }
             guard matches(name, title) else { return nil }
             return Work(title: name, overview: prioritizedWiki(body), source: "Wikipedia", url: link)
