@@ -32,6 +32,7 @@ struct TagEditor: View {
     @State private var showCandidates = false
     @State private var showManual = false
     @State private var manual = ""
+    @State private var manualTitle = ""
     @State private var sourceWork: TagInference.Work?
     @State private var alternate = false
     @State private var forceSearch = false
@@ -144,6 +145,7 @@ struct TagEditor: View {
                     if lookup { ProgressView(analysisProgress.isEmpty ? "作品情報を取得中" : analysisProgress) }
                     DisclosureGroup("詳細オプション", isExpanded: $showOptions) {
                     Button("作品情報を再取得する") { forceSearch = true; alternate = false; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
+                    if let work = sourceWork, work.source != "国立国会図書館", TagInference.matches(work.title, titleQuery) { Button("取得済みのあらすじで再分析") { analyze(work) }.disabled(lookup) }
                     Button("AIの動作状況を確認する") { aiDiagnostic = TagInference.aiStatus() }
                     if !aiDiagnostic.isEmpty { Text(aiDiagnostic).font(.caption); Button("AI診断をコピー") { UIPasteboard.general.string = aiDiagnostic } }
                     Button("別の情報源から検索する") { alternate = true; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
@@ -213,13 +215,16 @@ struct TagEditor: View {
                         Button("あらすじを手入力する") { manualAfterCandidates = true; showCandidates = false }
                     }
                     ForEach(candidates) { work in
-                    Button { if work.source == "国立国会図書館" { manualAfterCandidates = true } else { pendingWork = work }; showCandidates = false } label: {
+                    Button { if work.source == "国立国会図書館" { titleQuery = TagInference.clean(work.title); manualTitle = titleQuery; manualAfterCandidates = true } else { pendingWork = work }; showCandidates = false } label: {
                         VStack(alignment: .leading) {
                             Text(work.title).font(.headline)
                             Text(work.source).font(.caption)
                             if let detail = work.bibliographicDetail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                             Text(work.overview).lineLimit(3).font(.caption)
                         }
+                    }
+                    if let editions = work.editions, editions.count > 1 {
+                        DisclosureGroup("各巻の書誌情報（\(editions.count)件）") { ForEach(editions, id: \.self) { Text($0).font(.caption) } }
                     }
                 } }.navigationTitle("作品候補").toolbar { Button("キャンセル") { pendingWork = nil; showCandidates = false } }
                 .onAppear { pendingWork = nil }
@@ -234,7 +239,7 @@ struct TagEditor: View {
                     Task {
                         do {
                             manual = try await TagInference.extractSynopsis(raw, title: title)
-                            manualURL = link
+                            manualURL = ""
                             analyze(TagInference.Work(title: title, overview: manual, source: "Webページ（端末内抽出）", url: link))
                         } catch {
                             lookup = false; lookupMessage = error.localizedDescription
@@ -245,7 +250,7 @@ struct TagEditor: View {
             }
         }) { request in
             WorkWebBrowser(startURL: request.url) { link, excerpt in
-                manualURL = link; manual = excerpt; browserRequest = nil
+                manualURL = link; manual = excerpt; manualTitle = titleQuery; browserRequest = nil
             }
         }
         .sheet(isPresented: $showManual, onDismiss: {
@@ -260,6 +265,7 @@ struct TagEditor: View {
                         if let value = values.first { manual = String(value.prefix(5000)) }
                     }
                     TextEditor(text: $manual).frame(minHeight: 180)
+                    Text("入力済み：\(manual.trimmingCharacters(in: .whitespacesAndNewlines).count)文字").font(.caption)
                     Button("端末内で分析") {
                         pendingWork = TagInference.Work(title: titleQuery, overview: String(manual.prefix(5000)), source: "手入力", url: manualURL)
                         showManual = false

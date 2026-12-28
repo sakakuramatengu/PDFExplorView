@@ -8,10 +8,13 @@ struct WorkWebBrowser: View {
     @State private var web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
     @State private var confirm = false
     @State private var message = ""
+    @State private var loading = true
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
-                WorkWebView(web: web, startURL: startURL)
+                WorkWebView(web: web, startURL: startURL, loading: $loading, message: $message)
+                if loading { ProgressView("読み込み中") }
+                if let url = web.url { Link("Safariで開く", destination: url).font(.caption) }
                 HStack {
                     Button { web.goBack() } label: { Image(systemName: "chevron.left") }
                     Spacer()
@@ -30,7 +33,10 @@ struct WorkWebBrowser: View {
                     let script = """
                     (() => {
                       const node = document.querySelector('main, article, [role=main]') || document.body;
-                      return (document.title + '\\n' + (node ? node.innerText : '')).slice(0, 6500);
+                      if (!node) return document.title;
+                      const copy = node.cloneNode(true);
+                      copy.querySelectorAll('nav,header,footer,aside,script,style,form,[role=navigation],[hidden],[aria-hidden=true]').forEach(n => n.remove());
+                      return (document.title + '\\n' + (copy.textContent || '')).slice(0, 6500);
                     })()
                     """
                     web.evaluateJavaScript(script) { result, error in
@@ -57,6 +63,8 @@ struct WorkWebBrowser: View {
 private struct WorkWebView: UIViewRepresentable {
     let web: WKWebView
     let startURL: URL
+    @Binding var loading: Bool
+    @Binding var message: String
     func makeUIView(context: Context) -> WKWebView {
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
@@ -64,8 +72,14 @@ private struct WorkWebView: UIViewRepresentable {
         return web
     }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        var parent: WorkWebView
+        init(_ parent: WorkWebView) { self.parent = parent }
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { parent.loading = true; parent.message = "" }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { parent.loading = false }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { parent.loading = false; parent.message = error.localizedDescription }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { parent.loading = false; parent.message = error.localizedDescription }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             let scheme = navigationAction.request.url?.scheme?.lowercased()
             decisionHandler(scheme == "https" || scheme == "http" ? .allow : .cancel)
