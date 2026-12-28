@@ -26,6 +26,20 @@ struct WorkWebBrowser: View {
             .navigationTitle("作品情報検索").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("閉じる") { dismiss() } }
             .confirmationDialog("作品概要を取り込みますか？", isPresented: $confirm, titleVisibility: .visible) {
+                Button("表示ページからあらすじを抽出する") {
+                    let script = """
+                    (() => {
+                      const node = document.querySelector('main, article, [role=main]') || document.body;
+                      return (document.title + '\\n' + (node ? node.innerText : '')).slice(0, 6500);
+                    })()
+                    """
+                    web.evaluateJavaScript(script) { result, error in
+                        guard error == nil, let body = result as? String, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            message = "本文を取得できません。選択またはコピーをお試しください。"; return
+                        }
+                        onImport(web.url?.absoluteString ?? startURL.absoluteString, body)
+                    }
+                }
                 Button("選択した文章を取り込む") {
                     web.evaluateJavaScript("window.getSelection().toString()") { result, _ in
                         let excerpt = (result as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -35,7 +49,7 @@ struct WorkWebBrowser: View {
                 Button("コピーした文章を貼り付ける") { onImport(web.url?.absoluteString ?? "", "") }
                 Button("キャンセル", role: .cancel) {}
             } message: {
-                Text("サイトの利用条件に従い、利用可能なあらすじだけを選択してください。ページ全体の自動収集は行いません。選択できない場合はコピーして次の画面で貼り付けます。")
+                Text("利用条件で許可されているページのみ取り込んでください。表示中の本文を端末内で分析します。閲覧制限の回避や一括収集は行いません。")
             }
         }
     }

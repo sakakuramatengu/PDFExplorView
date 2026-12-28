@@ -7,7 +7,10 @@ struct TagEditor: View {
     @State private var isbnQuery = ""
     @State private var searchISBN = false
     @State private var browserURL: URL?
-    @State private var showBrowser = false
+    @State private var browserRequest: BrowserRequest?
+    @State private var browserAfterCandidates = false
+    @State private var manualAfterCandidates = false
+    private struct BrowserRequest: Identifiable { let id = UUID(); let url: URL }
     @State private var manualURL = ""
     @State private var name = ""
     @State private var category = "その他"
@@ -144,14 +147,14 @@ struct TagEditor: View {
                     Button("AIの動作状況を確認する") { aiDiagnostic = TagInference.aiStatus() }
                     if !aiDiagnostic.isEmpty { Text(aiDiagnostic).font(.caption); Button("AI診断をコピー") { UIPasteboard.general.string = aiDiagnostic } }
                     Button("別の情報源から検索する") { alternate = true; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
-                    if let webURL = webSearchURL { Button("アプリ内ブラウザであらすじを探す") { browserURL = webURL; showBrowser = true } }
-                    if let url = publisherSearchURL { Button("出版社・公式作品ページを探す") { browserURL = url; showBrowser = true } }
+                    if let webURL = webSearchURL { Button("アプリ内ブラウザであらすじを探す") { browserRequest = BrowserRequest(url: webURL) } }
+                    if let url = publisherSearchURL { Button("出版社・公式作品ページを探す") { browserRequest = BrowserRequest(url: url) } }
                     Button("作品概要を手入力する") { showManual = true }.disabled(lookup)
                     }
                     if !lookupMessage.isEmpty {
                         Text(lookupMessage).font(.caption)
-                        if let webURL = webSearchURL { Button("アプリ内ブラウザで作品情報を探す") { browserURL = webURL; showBrowser = true } }
-                        if let url = publisherSearchURL { Button("出版社・公式作品ページを探す") { browserURL = url; showBrowser = true } }
+                        if let webURL = webSearchURL { Button("アプリ内ブラウザで作品情報を探す") { browserRequest = BrowserRequest(url: webURL) } }
+                        if let url = publisherSearchURL { Button("出版社・公式作品ページを探す") { browserRequest = BrowserRequest(url: url) } }
                         Button("あらすじを入力して分析する") { showManual = true }.disabled(lookup)
                         Button("詳細をコピー") { UIPasteboard.general.string = lookupMessage }
                     }
@@ -199,11 +202,18 @@ struct TagEditor: View {
             Text("検索作品名またはISBNをWikipedia、AniListまたは国立国会図書館に送信します。書籍ファイル、履歴、フォルダパスは送信しません。AI分析は端末内で行います。")
         }
         .sheet(isPresented: $showCandidates, onDismiss: {
-            if let work = pendingWork { pendingWork = nil; analyze(work) }
+            if browserAfterCandidates { browserAfterCandidates = false; if let url = webSearchURL { browserRequest = BrowserRequest(url: url) } }
+            else if manualAfterCandidates { manualAfterCandidates = false; showManual = true }
+            else if let work = pendingWork { pendingWork = nil; analyze(work) }
         }) {
             NavigationStack {
-                List(candidates) { work in
-                    Button { pendingWork = work; showCandidates = false } label: {
+                List {
+                    if candidates.contains(where: { $0.source == "国立国会図書館" }) {
+                        Button("ブラウザであらすじを探す") { browserAfterCandidates = true; showCandidates = false }
+                        Button("あらすじを手入力する") { manualAfterCandidates = true; showCandidates = false }
+                    }
+                    ForEach(candidates) { work in
+                    Button { if work.source == "国立国会図書館" { manualAfterCandidates = true } else { pendingWork = work }; showCandidates = false } label: {
                         VStack(alignment: .leading) {
                             Text(work.title).font(.headline)
                             Text(work.source).font(.caption)
@@ -211,17 +221,31 @@ struct TagEditor: View {
                             Text(work.overview).lineLimit(3).font(.caption)
                         }
                     }
-                }.navigationTitle("作品候補").toolbar { Button("キャンセル") { pendingWork = nil; showCandidates = false } }
+                } }.navigationTitle("作品候補").toolbar { Button("キャンセル") { pendingWork = nil; showCandidates = false } }
                 .onAppear { pendingWork = nil }
             }
         }
-        .sheet(isPresented: $showBrowser, onDismiss: {
-            if !manualURL.isEmpty { showManual = true }
-        }) {
-            if let url = browserURL {
-                WorkWebBrowser(startURL: url) { link, excerpt in
-                    manualURL = link; manual = excerpt; showBrowser = false
+        .sheet(item: $browserRequest, onDismiss: {
+            if !manualURL.isEmpty {
+                if manual.isEmpty { showManual = true }
+                else {
+                    let raw = manual, link = manualURL, title = titleQuery
+                    manualURL = ""; lookup = true; analysisProgress = "あらすじ抽出中"
+                    Task {
+                        do {
+                            manual = try await TagInference.extractSynopsis(raw, title: title)
+                            manualURL = link
+                            analyze(TagInference.Work(title: title, overview: manual, source: "Webページ（端末内抽出）", url: link))
+                        } catch {
+                            lookup = false; lookupMessage = error.localizedDescription
+                            manualURL = link; showManual = true
+                        }
+                    }
                 }
+            }
+        }) { request in
+            WorkWebBrowser(startURL: request.url) { link, excerpt in
+                manualURL = link; manual = excerpt; browserRequest = nil
             }
         }
         .sheet(isPresented: $showManual, onDismiss: {
