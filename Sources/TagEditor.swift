@@ -210,7 +210,7 @@ struct TagEditor: View {
         }) {
             NavigationStack {
                 List {
-                    if candidates.contains(where: { $0.source == "国立国会図書館" }) {
+                    if candidates.contains(where: { !TagInference.sufficient($0) }) {
                         Button("ブラウザであらすじを探す") { browserAfterCandidates = true; showCandidates = false }
                         Button("あらすじを手入力する") { manualAfterCandidates = true; showCandidates = false }
                     }
@@ -219,6 +219,7 @@ struct TagEditor: View {
                         VStack(alignment: .leading) {
                             Text(work.title).font(.headline)
                             Text(work.source).font(.caption)
+                            if !TagInference.sufficient(work) { Text("あらすじ不足・別情報源を推奨").font(.caption).foregroundStyle(.secondary) }
                             if let detail = work.bibliographicDetail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                             Text(work.overview).lineLimit(3).font(.caption)
                         }
