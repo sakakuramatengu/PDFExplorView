@@ -21,7 +21,20 @@ enum FeatureTagBridge {
     ]
     static func semanticMatch(_ tag: String, text: String) -> Bool {
         guard let groups = cues[tag] else { return false }
-        return groups.allSatisfy { !TagLexicon.matches(text, words: $0).isEmpty }
+        let normalized = TagLexicon.normalize(text)
+        let negations = TagLexicon.negatives + ["ことはない", "ことがない", "ことはできない", "ことができない", "ことはできず", "ことはなかった", "わけではない"]
+        return groups.allSatisfy { group in
+            group.contains { word in
+                let needle = TagLexicon.normalize(word)
+                var start = normalized.startIndex
+                while start < normalized.endIndex, let range = normalized.range(of: needle, range: start..<normalized.endIndex) {
+                    let tail = normalized[range.upperBound...]
+                    if !negations.contains(where: { tail.hasPrefix($0) }) { return true }
+                    start = range.upperBound
+                }
+                return false
+            }
+        }
     }
     static func candidates(_ text: String, eligible: [String], master: [String: String]) -> Set<String> {
         let dictionary = TagLexicon.candidates(text, eligible: eligible, master: master)
