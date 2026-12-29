@@ -12,6 +12,9 @@ struct TagEditor: View {
     @State private var manualAfterCandidates = false
     private struct BrowserRequest: Identifiable { let id = UUID(); let url: URL }
     @State private var manualURL = ""
+    @State private var selectedExcerpt = false
+    @State private var fallbackMetadata: TagInference.Work?
+    @State private var browserAfterResult = false
     @State private var name = ""
     @State private var category = "その他"
     @State private var editing: String?
@@ -87,12 +90,35 @@ struct TagEditor: View {
         searchISBN = false
         let force = forceSearch
         forceSearch = false
-        sourceWork = nil
+        sourceWork = nil; fallbackMetadata = nil
         Task {
             defer { lookup = false }
-            do { candidates = try await TagInference.search(title, alternate: alternate, force: force); showCandidates = true }
-            catch { lookupMessage = error.localizedDescription }
+            do {
+                candidates = try await TagInference.search(title, alternate: alternate, force: force)
+                if candidates.allSatisfy({ !TagInference.sufficient($0) }), candidates.count == 1, let work = candidates.first {
+                    openFallback(work)
+                } else { showCandidates = true }
+            } catch {
+                lookupMessage = error.localizedDescription
+                if TagInference.isbn(title) == nil { openFallback(nil) }
+            }
         }
+    }
+    private func openFallback(_ work: TagInference.Work?) {
+        fallbackMetadata = work
+        if let work { titleQuery = TagInference.clean(work.title) }
+        manual = ""; manualURL = ""; selectedExcerpt = false
+        lookupMessage = "あらすじ未取得。Google検索から概要を選択してください。"
+        if let url = webSearchURL { browserRequest = BrowserRequest(url: url) }
+    }
+    private func importedWork(_ text: String, source: String, link: String) -> TagInference.Work {
+        var work = TagInference.Work(title: titleQuery, overview: text, source: source, url: link)
+        if let meta = fallbackMetadata, TagInference.matches(meta.title, titleQuery) {
+            work.status = meta.status; work.format = meta.format
+            work.bibliographicDetail = meta.bibliographicDetail; work.editions = meta.editions
+            work.supplementalURL = meta.url.isEmpty ? nil : meta.url
+        }
+        return work
     }
     private func analyze(_ work: TagInference.Work) {
         lookup = true; sourceWork = work
@@ -206,7 +232,7 @@ struct TagEditor: View {
             Button("取得する・次回から確認しない") { skipWarning = true; searchWork() }
             Button("キャンセル", role: .cancel) { forceSearch = false; searchISBN = false }
         } message: {
-            Text("検索作品名またはISBNをWikipedia、AniListまたは国立国会図書館に送信します。書籍ファイル、履歴、フォルダパスは送信しません。AI分析は端末内で行います。")
+            Text("検索作品名またはISBNをWikipedia、AniListまたは国立国会図書館に送信します。あらすじが取得できない場合はGoogle検索を開き、作品名を送信します。書籍ファイル、履歴、フォルダパスは送信しません。AI分析は端末内で行います。")
         }
         .confirmationDialog("作品情報の取得方法", isPresented: $showManualMethods, titleVisibility: .visible) {
             if let url = webSearchURL { Button("Googleで検索（AI概要を含む）") { browserRequest = BrowserRequest(url: url) } }
@@ -214,18 +240,18 @@ struct TagEditor: View {
             Button("キャンセル", role: .cancel) {}
         } message: { Text("Googleへ検索作品名を送信します。表示された概要は選択またはコピーして取り込んでください。") }
         .sheet(isPresented: $showCandidates, onDismiss: {
-            if browserAfterCandidates { browserAfterCandidates = false; if let url = webSearchURL { browserRequest = BrowserRequest(url: url) } }
+            if browserAfterCandidates { browserAfterCandidates = false; openFallback(fallbackMetadata) }
             else if manualAfterCandidates { manualAfterCandidates = false; showManual = true }
             else if let work = pendingWork { pendingWork = nil; analyze(work) }
         }) {
             NavigationStack {
                 List {
                     if candidates.contains(where: { !TagInference.sufficient($0) }) {
-                        Button("ブラウザであらすじを探す") { browserAfterCandidates = true; showCandidates = false }
+                        Button("Googleであらすじを探す") { fallbackMetadata = candidates.count == 1 ? candidates.first : nil; browserAfterCandidates = true; showCandidates = false }
                         Button("あらすじを手入力する") { manualAfterCandidates = true; showCandidates = false }
                     }
                     ForEach(candidates) { work in
-                    Button { if work.source == "国立国会図書館" { titleQuery = TagInference.clean(work.title); manualTitle = titleQuery; manualAfterCandidates = true } else { pendingWork = work }; showCandidates = false } label: {
+                    Button { if !TagInference.sufficient(work) { fallbackMetadata = work; titleQuery = TagInference.clean(work.title); browserAfterCandidates = true } else { pendingWork = work }; showCandidates = false } label: {
                         VStack(alignment: .leading) {
                             Text(work.title).font(.headline)
                             Text(work.source).font(.caption)
@@ -246,12 +272,14 @@ struct TagEditor: View {
                 if manual.isEmpty { showManual = true }
                 else {
                     let raw = manual, link = manualURL, title = titleQuery
-                    manualURL = ""; lookup = true; analysisProgress = "あらすじ抽出中"
+                    manualURL = ""
+                    if selectedExcerpt { selectedExcerpt = false; analyze(importedWork(raw, source: "Webページ（選択文章）", link: link)); return }
+                    lookup = true; analysisProgress = "あらすじ抽出中"
                     Task {
                         do {
                             manual = try await TagInference.extractSynopsis(raw, title: title)
                             manualURL = ""
-                            analyze(TagInference.Work(title: title, overview: manual, source: "Webページ（端末内抽出）", url: link))
+                            analyze(importedWork(manual, source: "Webページ（端末内抽出）", link: link))
                         } catch {
                             lookup = false; lookupMessage = error.localizedDescription
                             manualURL = link; showManual = true
@@ -260,8 +288,8 @@ struct TagEditor: View {
                 }
             }
         }) { request in
-            WorkWebBrowser(startURL: request.url) { link, excerpt in
-                manualURL = link; manual = excerpt; manualTitle = titleQuery; browserRequest = nil
+            WorkWebBrowser(startURL: request.url) { link, excerpt, selected in
+                selectedExcerpt = selected; manualURL = link; manual = excerpt; manualTitle = titleQuery; browserRequest = nil
             }
         }
         .sheet(isPresented: $showManual, onDismiss: {
@@ -278,20 +306,23 @@ struct TagEditor: View {
                     TextEditor(text: $manual).frame(minHeight: 180)
                     Text("入力済み：\(manual.trimmingCharacters(in: .whitespacesAndNewlines).count)文字").font(.caption)
                     Button("端末内で分析") {
-                        pendingWork = TagInference.Work(title: titleQuery, overview: String(manual.prefix(5000)), source: "手入力", url: manualURL)
+                        pendingWork = importedWork(String(manual.prefix(5000)), source: "手入力", link: manualURL)
                         showManual = false
                     }.disabled(manual.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.navigationTitle("作品概要入力").toolbar { Button("キャンセル") { pendingWork = nil; showManual = false } }
                 .onAppear { pendingWork = nil }
             }
         }
-        .sheet(isPresented: $showResult) {
+        .sheet(isPresented: $showResult, onDismiss: {
+            if browserAfterResult { browserAfterResult = false; openFallback(sourceWork) }
+        }) {
             NavigationStack {
                 Form {
                     Section("推定タグ") {
                         if let work = sourceWork { Text(work.title).font(.headline) }
                         if inferredTags.isEmpty { Text("推定できるタグがありませんでした。").foregroundStyle(.secondary) }
                         if sourceWork?.source == "国立国会図書館" { Text("書誌情報のみです。あらすじを入力して分析してください。").font(.caption) }
+                        Button("Googleであらすじを取得し直す") { browserAfterResult = true; showResult = false }.disabled(lookup)
                         if lookup { ProgressView(analysisProgress) }
                         ForEach(["作品の基本情報", "AI推定・有力候補", "AI推定・追加候補"], id: \.self) { group in
                             let groupTags = store.tagNames.filter { tag in

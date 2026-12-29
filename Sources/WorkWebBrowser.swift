@@ -3,12 +3,20 @@ import WebKit
 
 struct WorkWebBrowser: View {
     let startURL: URL
-    let onImport: (String, String) -> Void
+    let onImport: (String, String, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
     @State private var confirm = false
     @State private var message = ""
     @State private var loading = true
+    private var isGoogle: Bool { (web.url ?? startURL).host?.lowercased().contains("google.") ?? false }
+    private func importSelection() {
+        web.evaluateJavaScript("window.getSelection().toString()") { result, _ in
+            let excerpt = (result as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !excerpt.isEmpty else { message = "あらすじを長押しして選択してください。"; return }
+            onImport(web.url?.absoluteString ?? startURL.absoluteString, String(excerpt.prefix(5000)), true)
+        }
+    }
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
@@ -23,8 +31,10 @@ struct WorkWebBrowser: View {
                     Button { web.goForward() } label: { Image(systemName: "chevron.right") }
                 }.padding(.horizontal)
                 if !message.isEmpty { Text(message).font(.caption) }
-                Button("このページから作品情報を取得する") { confirm = true }
-                    .buttonStyle(.borderedProminent).padding(.bottom, 8)
+                Text("利用条件で許可された文章のみ取り込んでください。").font(.caption2)
+                Button("選択した文章で分析する") { importSelection() }.buttonStyle(.borderedProminent)
+                Button("コピーした文章を貼り付ける") { onImport(web.url?.absoluteString ?? startURL.absoluteString, "", true) }.buttonStyle(.bordered)
+                if !isGoogle { Button("表示ページからあらすじを抽出する") { confirm = true }.padding(.bottom, 8) }
             }
             .navigationTitle("作品情報検索").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("閉じる") { dismiss() } }
@@ -44,17 +54,17 @@ struct WorkWebBrowser: View {
                         guard error == nil, let body = result as? String, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                             message = "本文を取得できません。選択またはコピーをお試しください。"; return
                         }
-                        onImport(web.url?.absoluteString ?? startURL.absoluteString, body)
+                        onImport(web.url?.absoluteString ?? startURL.absoluteString, body, false)
                     }
                 }
                 }
                 Button("選択した文章を取り込む") {
                     web.evaluateJavaScript("window.getSelection().toString()") { result, _ in
                         let excerpt = (result as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        onImport(web.url?.absoluteString ?? "", String(excerpt.prefix(5000)))
+                        onImport(web.url?.absoluteString ?? startURL.absoluteString, String(excerpt.prefix(5000)), true)
                     }
                 }
-                Button("コピーした文章を貼り付ける") { onImport(web.url?.absoluteString ?? "", "") }
+                Button("コピーした文章を貼り付ける") { onImport(web.url?.absoluteString ?? startURL.absoluteString, "", true) }
                 Button("キャンセル", role: .cancel) {}
             } message: {
                 Text("利用条件で許可されているページのみ取り込んでください。表示中の本文を端末内で分析します。閲覧制限の回避や一括収集は行いません。")
