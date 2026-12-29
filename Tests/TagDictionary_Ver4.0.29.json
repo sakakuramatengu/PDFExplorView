@@ -1,0 +1,1219 @@
+[
+  {
+    "name": "異世界",
+    "body": "異世界転生。",
+    "required": [
+      "異世界"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ファンタジー",
+    "body": "ファンタジー漫画。",
+    "required": [
+      "ファンタジー"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "SF",
+    "body": "SF漫画。",
+    "required": [
+      "SF"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "恋愛",
+    "body": "恋愛を描。",
+    "required": [
+      "恋愛"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ラブコメ",
+    "body": "ラブコメ漫画。",
+    "required": [
+      "ラブコメ"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ミステリー",
+    "body": "ミステリ漫画。",
+    "required": [
+      "ミステリー"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "サスペンス",
+    "body": "心理サスペンス。",
+    "required": [
+      "サスペンス"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ホラー",
+    "body": "心霊ホラー。",
+    "required": [
+      "ホラー"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "歴史",
+    "body": "歴史劇。",
+    "required": [
+      "歴史"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "時代劇",
+    "body": "時代物漫画。",
+    "required": [
+      "時代劇"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "スポーツ",
+    "body": "スポ根漫画。",
+    "required": [
+      "スポーツ"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "日常",
+    "body": "日常系。",
+    "required": [
+      "日常"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ギャグ",
+    "body": "ギャグコメディ。",
+    "required": [
+      "ギャグ"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "グルメ",
+    "body": "グルメ作品。",
+    "required": [
+      "グルメ"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "冒険",
+    "body": "冒険漫画。",
+    "required": [
+      "冒険"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "バトル",
+    "body": "バトルアクション。",
+    "required": [
+      "バトル"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ビジネス",
+    "body": "企業ドラマ。",
+    "required": [
+      "ビジネス"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "医療",
+    "body": "医療ドラマ。",
+    "required": [
+      "医療"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "政治",
+    "body": "政治劇。",
+    "required": [
+      "政治"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "戦争",
+    "body": "戦記漫画。",
+    "required": [
+      "戦争"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "音楽",
+    "body": "音楽青春漫画。",
+    "required": [
+      "音楽"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "芸術",
+    "body": "美術漫画。",
+    "required": [
+      "芸術"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "推理",
+    "body": "名探偵が。",
+    "required": [
+      "推理"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ヒューマンドラマ",
+    "body": "人生を描く。",
+    "required": [
+      "ヒューマンドラマ"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "男性主人公",
+    "body": "男性主人公。",
+    "required": [
+      "男性主人公"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "女性主人公",
+    "body": "女性主人公。",
+    "required": [
+      "女性主人公"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "複数主人公",
+    "body": "複数主人公。",
+    "required": [
+      "複数主人公"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "人外主人公",
+    "body": "人外主人公。",
+    "required": [
+      "人外主人公"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "子供",
+    "body": "子供が主人公。",
+    "required": [
+      "子供"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "学生",
+    "body": "学生が主人公。",
+    "required": [
+      "学生"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "社会人",
+    "body": "社会人が主人公。",
+    "required": [
+      "社会人"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "中年",
+    "body": "中年が主人公。",
+    "required": [
+      "中年"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "老人",
+    "body": "高齢者が主人公。",
+    "required": [
+      "老人"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "貴族",
+    "body": "貴族が主人公。",
+    "required": [
+      "貴族"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "王族",
+    "body": "王族が主人公。",
+    "required": [
+      "王族"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "悪役",
+    "body": "悪役主人公。",
+    "required": [
+      "悪役"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "魔王",
+    "body": "魔王主人公。",
+    "required": [
+      "魔王"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "勇者",
+    "body": "勇者主人公。",
+    "required": [
+      "勇者"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "冒険者",
+    "body": "冒険者が主人公。",
+    "required": [
+      "冒険者"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "天才",
+    "body": "天才主人公。",
+    "required": [
+      "天才"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "凡人",
+    "body": "凡人主人公。",
+    "required": [
+      "凡人"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "最弱",
+    "body": "最弱主人公。",
+    "required": [
+      "最弱"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "最強",
+    "body": "最強主人公。",
+    "required": [
+      "最強"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "現代",
+    "body": "現代が舞台。",
+    "required": [
+      "現代"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "近未来",
+    "body": "近未来世界。",
+    "required": [
+      "近未来"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "未来",
+    "body": "未来を舞台。",
+    "required": [
+      "未来"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "中世",
+    "body": "中世世界。",
+    "required": [
+      "中世"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "古代",
+    "body": "古代世界。",
+    "required": [
+      "古代"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "学園",
+    "body": "学園もの。",
+    "required": [
+      "学園"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "職場",
+    "body": "職場恋愛。",
+    "required": [
+      "職場"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "田舎",
+    "body": "田舎町を舞台。",
+    "required": [
+      "田舎"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "都会",
+    "body": "都会生活。",
+    "required": [
+      "都会"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "宇宙",
+    "body": "宇宙旅行。",
+    "required": [
+      "宇宙"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ゲーム世界",
+    "body": "ゲーム世界転生。",
+    "required": [
+      "ゲーム世界"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "仮想現実",
+    "body": "バーチャルリアリティ。",
+    "required": [
+      "仮想現実"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ダンジョン",
+    "body": "ダンジョン探索。",
+    "required": [
+      "ダンジョン"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "終末世界",
+    "body": "ポストアポカリプス。",
+    "required": [
+      "終末世界"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "魔法世界",
+    "body": "魔法の世界。",
+    "required": [
+      "魔法世界"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "現代ダンジョン",
+    "body": "現代ダンジョン。",
+    "required": [
+      "現代ダンジョン"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "戦国時代",
+    "body": "戦国時代。",
+    "required": [
+      "戦国時代"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "宮廷",
+    "body": "宮廷劇。",
+    "required": [
+      "宮廷"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "転生",
+    "body": "異世界転生。",
+    "required": [
+      "転生"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "転移",
+    "body": "異世界転移。",
+    "required": [
+      "転移"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "逆行",
+    "body": "逆行転生。",
+    "required": [
+      "逆行"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "タイムリープ",
+    "body": "タイム・リープ。",
+    "required": [
+      "タイムリープ"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "無双",
+    "body": "無双状態。",
+    "required": [
+      "無双"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "チート",
+    "body": "チートスキル。",
+    "required": [
+      "チート"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "成り上がり",
+    "body": "成り上がり。",
+    "required": [
+      "成り上がり"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "努力",
+    "body": "努力を続け。",
+    "required": [
+      "努力"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "成長",
+    "body": "成長物語。",
+    "required": [
+      "成長"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "覚醒",
+    "body": "能力が覚醒。",
+    "required": [
+      "覚醒"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "復讐",
+    "body": "復讐劇。",
+    "required": [
+      "復讐"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "追放",
+    "body": "追放もの。",
+    "required": [
+      "追放"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ざまぁ",
+    "body": "ざまあ展開。",
+    "required": [
+      "ざまぁ"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "下剋上",
+    "body": "下剋上劇。",
+    "required": [
+      "下剋上"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "悪役令嬢",
+    "body": "悪役令嬢もの。",
+    "required": [
+      "悪役令嬢"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "婚約破棄",
+    "body": "婚約破棄もの。",
+    "required": [
+      "婚約破棄"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "スローライフ",
+    "body": "スロー・ライフ。",
+    "required": [
+      "スローライフ"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "やり直し",
+    "body": "やり直し人生。",
+    "required": [
+      "やり直し"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "勘違い",
+    "body": "勘違いもの。",
+    "required": [
+      "勘違い"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "正体隠し",
+    "body": "正体を偽。",
+    "required": [
+      "正体隠し"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "頭脳戦",
+    "body": "知能戦。",
+    "required": [
+      "頭脳戦"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "心理戦",
+    "body": "心理バトル。",
+    "required": [
+      "心理戦"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "どんでん返し",
+    "body": "衝撃の真相。",
+    "required": [
+      "どんでん返し"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "謎解き",
+    "body": "謎解き漫画。",
+    "required": [
+      "謎解き"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "サバイバル",
+    "body": "サバイバル漫画。",
+    "required": [
+      "サバイバル"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "純愛",
+    "body": "純愛漫画。",
+    "required": [
+      "純愛"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "片思い",
+    "body": "片思い。",
+    "required": [
+      "片思い"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "両片思い",
+    "body": "両片想い。",
+    "required": [
+      "両片思い"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "三角関係",
+    "body": "恋愛三角関係。",
+    "required": [
+      "三角関係"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "不倫",
+    "body": "不倫愛。",
+    "required": [
+      "不倫"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "浮気",
+    "body": "浮気を繰り返。",
+    "required": [
+      "浮気"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "略奪愛",
+    "body": "略奪婚。",
+    "required": [
+      "略奪愛"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "年の差",
+    "body": "年の差カップル。",
+    "required": [
+      "年の差"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "幼なじみ",
+    "body": "幼なじみ。",
+    "required": [
+      "幼なじみ"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ハーレム",
+    "body": "ハーレム系。",
+    "required": [
+      "ハーレム"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "逆ハーレム",
+    "body": "逆ハーレム系。",
+    "required": [
+      "逆ハーレム"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "結婚",
+    "body": "結婚をする。",
+    "required": [
+      "結婚"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "離婚",
+    "body": "離婚することに。",
+    "required": [
+      "離婚"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "契約結婚",
+    "body": "契約婚。",
+    "required": [
+      "契約結婚"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "夫婦",
+    "body": "夫婦の物語。",
+    "required": [
+      "夫婦"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "家族",
+    "body": "偽装家族。",
+    "required": [
+      "家族"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "子育て",
+    "body": "育児生活。",
+    "required": [
+      "子育て"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "友情",
+    "body": "友情を深め。",
+    "required": [
+      "友情"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "師弟",
+    "body": "師弟の物語。",
+    "required": [
+      "師弟"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "主従",
+    "body": "主従の関係。",
+    "required": [
+      "主従"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "共依存",
+    "body": "共依存する。",
+    "required": [
+      "共依存"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "BL",
+    "body": "BL作品。",
+    "required": [
+      "BL"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "GL",
+    "body": "GL作品。",
+    "required": [
+      "GL"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "魔法",
+    "body": "魔法を操。",
+    "required": [
+      "魔法"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "剣術",
+    "body": "剣術を習。",
+    "required": [
+      "剣術"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "特殊能力",
+    "body": "心を読む力。",
+    "required": [
+      "特殊能力"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "スキル",
+    "body": "スキルを習得。",
+    "required": [
+      "スキル"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "レベル制",
+    "body": "レベルシステム。",
+    "required": [
+      "レベル制"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "召喚",
+    "body": "召喚する魔法。",
+    "required": [
+      "召喚"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "テイマー",
+    "body": "魔物をテイム。",
+    "required": [
+      "テイマー"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "錬金術",
+    "body": "錬金術を操。",
+    "required": [
+      "錬金術"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "生産職",
+    "body": "生産系スキル。",
+    "required": [
+      "生産職"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "職人",
+    "body": "職人の技。",
+    "required": [
+      "職人"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "商人",
+    "body": "商人の物語。",
+    "required": [
+      "商人"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "経営",
+    "body": "経営を立て直。",
+    "required": [
+      "経営"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "起業",
+    "body": "起業家の物語。",
+    "required": [
+      "起業"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "領地経営",
+    "body": "領地運営。",
+    "required": [
+      "領地経営"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "国家運営",
+    "body": "国家経営。",
+    "required": [
+      "国家運営"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "建国",
+    "body": "国を創る。",
+    "required": [
+      "建国"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "文明発展",
+    "body": "文明を再建。",
+    "required": [
+      "文明発展"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "技術開発",
+    "body": "新技術を研究。",
+    "required": [
+      "技術開発"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "農業",
+    "body": "農業生活。",
+    "required": [
+      "農業"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "料理",
+    "body": "料理人の物語。",
+    "required": [
+      "料理"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ものづくり",
+    "body": "物づくり。",
+    "required": [
+      "ものづくり"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "開拓",
+    "body": "荒野を開拓。",
+    "required": [
+      "開拓"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "探索",
+    "body": "遺跡探索。",
+    "required": [
+      "探索"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "シリアス",
+    "body": "シリアスなドラマ。",
+    "required": [
+      "シリアス"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ダーク",
+    "body": "ダークな世界観。",
+    "required": [
+      "ダーク"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "ほのぼの",
+    "body": "ほのぼの系。",
+    "required": [
+      "ほのぼの"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "爽快",
+    "body": "痛快な物語。",
+    "required": [
+      "爽快"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "感動",
+    "body": "感動作。",
+    "required": [
+      "感動"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "泣ける",
+    "body": "涙を誘う物語。",
+    "required": [
+      "泣ける"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "笑える",
+    "body": "笑える物語。",
+    "required": [
+      "笑える"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "胸キュン",
+    "body": "胸きゅん。",
+    "required": [
+      "胸キュン"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "鬱展開",
+    "body": "うつ展開。",
+    "required": [
+      "鬱展開"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "残酷描写",
+    "body": "残酷な描写。",
+    "required": [
+      "残酷描写"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "エロ要素",
+    "body": "性的表現。",
+    "required": [
+      "エロ要素"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "大人向け",
+    "body": "成人向け。",
+    "required": [
+      "大人向け"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "癒やし",
+    "body": "癒し漫画。",
+    "required": [
+      "癒やし"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "熱血",
+    "body": "熱血もの。",
+    "required": [
+      "熱血"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "重厚",
+    "body": "重厚なドラマ。",
+    "required": [
+      "重厚"
+    ],
+    "forbidden": []
+  },
+  {
+    "name": "異世界転生",
+    "body": "異世界転生。",
+    "required": [
+      "異世界",
+      "転生"
+    ],
+    "forbidden": [
+      "転移"
+    ]
+  },
+  {
+    "name": "否定",
+    "body": "異世界転生ではなく異世界転移。",
+    "required": [
+      "異世界",
+      "転移"
+    ],
+    "forbidden": [
+      "転生"
+    ]
+  },
+  {
+    "name": "数学",
+    "body": "数学の能力を磨く高校生。",
+    "required": [],
+    "forbidden": [
+      "特殊能力",
+      "スポーツ"
+    ]
+  },
+  {
+    "name": "家族",
+    "body": "即席家族として生活する。",
+    "required": [
+      "家族"
+    ],
+    "forbidden": [
+      "契約結婚"
+    ]
+  }
+]

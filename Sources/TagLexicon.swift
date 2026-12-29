@@ -1,7 +1,7 @@
 import Foundation
 
 enum TagLexicon {
-    static let hints: [String: [String]] = [
+    private static let fallbackHints: [String: [String]] = [
         "異世界": ["異世界に転移", "異世界に転生", "異世界を舞台", "異世界の森", "異世界で暮ら", "異世界へ迷い", "別世界に迷い", "異世界生活"],
         "ファンタジー": ["魔法世界", "魔法が存在", "剣と魔法", "幻想世界", "魔獣", "ドラゴン", "ユニコーン", "精霊が"],
         "SF": ["宇宙空間を走る列車", "機械の身体に魂を", "サイエンスフィクション", "科学技術が発達", "宇宙船", "宇宙航行", "人工知能が発達", "ロボット社会", "星間航行"],
@@ -150,6 +150,13 @@ enum TagLexicon {
         "熱血": ["熱血漫画", "熱血スポーツ", "熱い闘志", "熱血な主人公"],
         "重厚": ["重厚な物語", "重厚なストーリー", "深い人間ドラマ", "壮大で複雑な物語"]
     ]
+    static let hints: [String: [String]] = {
+        guard let url = Bundle.main.url(forResource: "TagDictionary", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let loaded = try? JSONDecoder().decode([String: [String]].self, from: data),
+              Set(loaded.keys) == Set(fallbackHints.keys) else { return fallbackHints }
+        return loaded
+    }()
     static let direct: Set<String> = ["異世界", "SF", "宇宙", "未来", "近未来", "冒険", "複数主人公", "転生", "転移", "ファンタジー", "特殊能力", "ほのぼの", "学園", "ゲーム世界", "ダンジョン", "悪役令嬢", "婚約破棄", "タイムリープ", "契約結婚"]
     static let basic: Set<String> = ["異世界", "近未来", "宇宙", "ファンタジー", "ダンジョン", "悪役令嬢", "婚約破棄", "タイムリープ", "契約結婚", "ほのぼの", "スローライフ", "錬金術", "仮想現実", "戦国時代", "終末世界", "ラブコメ", "ミステリー", "サスペンス", "ホラー", "魔法世界", "現代ダンジョン", "ゲーム世界", "ヒューマンドラマ", "頭脳戦", "心理戦", "謎解き", "下剋上", "逆ハーレム", "両片思い"]
     static let rules: [(String, Int, [[String]])] = [
@@ -179,12 +186,14 @@ enum TagLexicon {
         ("学生", 2, [["高校生", "中学生", "大学生"], ["主人公", "転移", "物語", "漫画"]]),
         ("冒険者", 3, [["冒険者"], ["活躍を描", "主人公", "冒険者として"]])
     ]
-    static let negatives = ["ではない", "ではなく", "でない", "しない", "はない", "がない", "なかった", "は存在しない", "が存在しない", "ではありません", "はありません", "もない"]
+    static let negatives = ["ではなく", "するわけではない", "ことはない", "ことがない", "ことはできない", "ことができない", "わけではない", "ものではない", "とは無関係", "とは関係ない", "ではない", "ではなく", "でない", "しない", "はない", "がない", "なかった", "は存在しない", "が存在しない", "ではありません", "はありません", "もない"]
     static func normalize(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "ja_JP"))
     }
     static func matches(_ text: String, words: [String]) -> [String] {
-        let source = normalize(text)
+        return matchesNormalized(normalize(text), words: words)
+    }
+    private static func matchesNormalized(_ source: String, words: [String]) -> [String] {
         return words.filter { word in
             let needle = normalize(word)
             guard !needle.isEmpty else { return false }
@@ -200,10 +209,13 @@ enum TagLexicon {
     static func candidates(_ overview: String, eligible: [String], master: [String: String]) -> [String: (String, Bool)] {
         let plot = String((overview.components(separatedBy: "登場人物").first ?? overview).prefix(6500))
         let paragraphs = overview.components(separatedBy: "\n\n")
+        let normalizedPlot = normalize(plot)
+        let normalizedOverview = normalize(overview)
+        let eligibleSet = Set(eligible)
         var scores: [String: Int] = [:]
         var reasons: [String: String] = [:]
         func add(_ tag: String, _ score: Int, _ reason: String) {
-            guard eligible.contains(tag), score > scores[tag, default: 0] else { return }
+            guard eligibleSet.contains(tag), score > scores[tag, default: 0] else { return }
             scores[tag] = score
             reasons[tag] = reason
         }
@@ -211,13 +223,13 @@ enum TagLexicon {
             var words = hints[tag] ?? [tag]
             if basic.contains(tag) { words.append(tag) }
             let attribute = master[tag] == "主人公の属性"
-            let hits = matches(attribute ? overview : plot, words: words)
+            let hits = matchesNormalized(attribute ? normalizedOverview : normalizedPlot, words: words)
             if let first = hits.first {
                 add(tag, direct.contains(tag) || (attribute && first.contains("主人公")) ? 3 : 2, first)
             }
         }
         for (tag, score, groups) in rules {
-            let hits = groups.map { matches(plot, words: $0).first }
+            let hits = groups.map { matchesNormalized(normalizedPlot, words: $0).first }
             if hits.allSatisfy({ $0 != nil }) { add(tag, score, hits.compactMap { $0 }.joined(separator: " + ")) }
         }
         for paragraph in paragraphs where paragraph.contains("主人公") && !paragraph.contains("主人公の友人") && !paragraph.contains("主人公の仲間") {
