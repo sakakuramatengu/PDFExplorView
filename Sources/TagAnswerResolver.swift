@@ -35,6 +35,11 @@ enum TagAnswerResolver {
         if let alias = alias, codes.values.contains(alias) { return alias }
         return nil
     }
+    static func context(_ lines: [String], line: Int) -> String {
+        guard line > 0, line <= lines.count else { return "" }
+        let i = line - 1
+        return lines[max(0, i - 1)...min(lines.count - 1, i + 1)].joined(separator: "。")
+    }
     static func sentences(_ text: String) -> [String] {
         text.components(separatedBy: CharacterSet(charactersIn: "。！？\n"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -82,6 +82,7 @@ struct TagEditor: View {
     private func searchWork() {
         lookup = true; lookupMessage = ""; analysisProgress = ""
         let title = searchISBN ? (TagInference.isbn(isbnQuery) ?? "") : TagInference.clean(titleQuery)
+        if !searchISBN { titleQuery = title }
         searchISBN = false
         let force = forceSearch
         forceSearch = false
@@ -314,7 +315,7 @@ struct TagEditor: View {
                         }
                         Text("\(suggested.count)件を選択中").font(.caption)
                         if let path, !store.tags(at: path).intersection(TagInference.statusTags).isEmpty { Text("登録済みの連載状況は維持します。変更はタグ選択画面で行ってください。").font(.caption) }
-                        DisclosureGroup("推定根拠・診断") { Text(lookupMessage).font(.caption) }
+                        DisclosureGroup("推定根拠・診断") { Text(lookupMessage).font(.caption); Button("診断情報をコピー") { UIPasteboard.general.string = lookupMessage } }
                         Button("選択したタグを追加する") {
                             if let path {
                                 let existing = store.tags(at: path)
