@@ -29,6 +29,7 @@ struct WorkWebBrowser: View {
             .navigationTitle("作品情報検索").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("閉じる") { dismiss() } }
             .confirmationDialog("作品概要を取り込みますか？", isPresented: $confirm, titleVisibility: .visible) {
+                if !((web.url ?? startURL).host?.lowercased().contains("google.") ?? false) {
                 Button("表示ページからあらすじを抽出する") {
                     let script = """
                     (() => {
@@ -45,6 +46,7 @@ struct WorkWebBrowser: View {
                         }
                         onImport(web.url?.absoluteString ?? startURL.absoluteString, body)
                     }
+                }
                 }
                 Button("選択した文章を取り込む") {
                     web.evaluateJavaScript("window.getSelection().toString()") { result, _ in

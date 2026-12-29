@@ -31,6 +31,7 @@ struct TagEditor: View {
     @State private var candidates: [TagInference.Work] = []
     @State private var showCandidates = false
     @State private var showManual = false
+    @State private var showManualMethods = false
     @State private var manual = ""
     @State private var manualTitle = ""
     @State private var sourceWork: TagInference.Work?
@@ -140,9 +141,12 @@ struct TagEditor: View {
                     Button("ISBNで検索する") { searchISBN = true; alternate = false; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || TagInference.isbn(isbnQuery) == nil)
                     if !isbnQuery.isEmpty && TagInference.isbn(isbnQuery) == nil { Text("ISBNの桁数・チェック数字を確認してください。").font(.caption).foregroundStyle(.secondary) }
                     Button { searchISBN = false; alternate = false; if skipWarning { searchWork() } else { networkWarning = true } } label: {
-                        Label("AIでタグを推定する", systemImage: "sparkles").frame(maxWidth: .infinity)
+                        Label("作品情報を自動取得・推定", systemImage: "sparkles").frame(maxWidth: .infinity)
                     }.buttonStyle(.borderedProminent).disabled(lookup || titleQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Text("ネットから作品情報を取得し、端末内でタグを推定します。").font(.caption).foregroundStyle(.secondary)
+                    Button { showManualMethods = true } label: {
+                        Label("作品情報を手動取得（Google AI等）", systemImage: "magnifyingglass").frame(maxWidth: .infinity)
+                    }.buttonStyle(.bordered).disabled(lookup || titleQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Text("自動取得は既存の書誌・作品情報源を使用します。Google AI概要は自動収集せず、手動取得から検索できます。").font(.caption).foregroundStyle(.secondary)
                     if lookup { ProgressView(analysisProgress.isEmpty ? "作品情報を取得中" : analysisProgress) }
                     DisclosureGroup("詳細オプション", isExpanded: $showOptions) {
                     Button("作品情報を再取得する") { forceSearch = true; alternate = false; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || titleQuery.isEmpty)
@@ -204,6 +208,11 @@ struct TagEditor: View {
         } message: {
             Text("検索作品名またはISBNをWikipedia、AniListまたは国立国会図書館に送信します。書籍ファイル、履歴、フォルダパスは送信しません。AI分析は端末内で行います。")
         }
+        .confirmationDialog("作品情報の取得方法", isPresented: $showManualMethods, titleVisibility: .visible) {
+            if let url = webSearchURL { Button("Googleで検索（AI概要を含む）") { browserRequest = BrowserRequest(url: url) } }
+            Button("クリップボード・直接入力") { manual = ""; manualURL = ""; showManual = true }
+            Button("キャンセル", role: .cancel) {}
+        } message: { Text("Googleへ検索作品名を送信します。表示された概要は選択またはコピーして取り込んでください。") }
         .sheet(isPresented: $showCandidates, onDismiss: {
             if browserAfterCandidates { browserAfterCandidates = false; if let url = webSearchURL { browserRequest = BrowserRequest(url: url) } }
             else if manualAfterCandidates { manualAfterCandidates = false; showManual = true }
