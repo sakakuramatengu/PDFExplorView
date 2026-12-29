@@ -366,10 +366,14 @@ struct TagEditor: View {
                     } }
                     Section("作品情報") {
                         if let work = sourceWork { Text(work.title).font(.headline) }
+                        if !showDictionary {
+                            Button("辞書からタグ候補を表示する") { suggestDictionary() }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(sourceWork == nil)
+                        }
+                        Button("Googleであらすじを探す") { browserAfterResult = true; showResult = false }
                         if let work = sourceWork, !TagInference.sufficient(work) { Text("あらすじが不足しています。必要に応じて別の情報源を確認してください。").font(.caption).foregroundStyle(.secondary) }
                         Text(overview)
-                        if !showDictionary { Button("辞書からタグ候補を表示する") { suggestDictionary() }.disabled(sourceWork == nil) }
-                        Button("Googleであらすじを探す") { browserAfterResult = true; showResult = false }
                         DisclosureGroup("取得した作品情報の詳細", isExpanded: $showSourceDetails) {
                             if let work = sourceWork {
                                 Text("情報取得元: " + work.source)
