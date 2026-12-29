@@ -10,6 +10,7 @@ enum SearchTitle {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\u{309B}", with: "\u{3099}")
             .replacingOccurrences(of: "\u{309C}", with: "\u{309A}")
+            .folding(options: .widthInsensitive, locale: Locale(identifier: "ja_JP"))
             .precomposedStringWithCompatibilityMapping
         guard prefix.count == 1, let scalar = prefix.unicodeScalars.first,
               prefix.unicodeScalars.count == 1,
