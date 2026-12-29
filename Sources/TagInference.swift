@@ -482,6 +482,21 @@ enum TagInference {
         }
         return true
     }
+    // Production dictionary-only path. The experimental AI pipeline below is retained, not called by TagEditor.
+    static func dictionaryOnly(_ work: Work, tags: [String], master: [String: String]) -> Result {
+        let overview = String(tidySynopsis(work.overview).prefix(6500))
+        var selected = facts(work, tags: tags)
+        var additional = Set<String>()
+        if work.source != "国立国会図書館" {
+            let eligible = tags.filter { !excludedTags.contains($0) && !["ハッピーエンド","バッドエンド"].contains($0) && master[$0] != "作品形式・管理" }
+            for (tag, match) in TagLexicon.candidates(overview, eligible: eligible, master: master) {
+                if match.1 { selected.insert(tag) }
+                else { additional.insert(tag) }
+            }
+        }
+        return Result(overview: overview, tags: tags.filter { selected.contains($0) }, method: "辞書による候補（AI不使用）", additional: tags.filter { additional.contains($0) && !selected.contains($0) })
+    }
+
     static func analyze(_ work: Work, tags: [String], master: [String: String], progress: @MainActor (String) -> Void) async -> Result {
         let started = Date()
         let original = String(tidySynopsis(work.overview).prefix(6500))

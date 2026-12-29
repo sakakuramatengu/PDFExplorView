@@ -58,8 +58,8 @@ struct WorkWebBrowser: View {
                     Menu { Button("コピーした文章を貼り付ける") { onImport(web.url?.absoluteString ?? startURL.absoluteString, "", true) } } label: { Image(systemName: "ellipsis.circle") }
                 }.padding(.horizontal)
                 if !message.isEmpty { Text(message).font(.caption) }
-                Button("選択した文章で分析する") { importSelection() }.buttonStyle(.borderedProminent)
-                if canImportPage { Button("このページで分析する") { importPage() }.buttonStyle(.borderedProminent).disabled(loading); Text("Wikipedia / CC BY-SA 4.0・抜粋").font(.caption2) }
+                Button("選択した文章を取り込む") { importSelection() }.buttonStyle(.borderedProminent)
+                if canImportPage { Button("このページの概要を取り込む") { importPage() }.buttonStyle(.borderedProminent).disabled(loading); Text("Wikipedia / CC BY-SA 4.0・抜粋").font(.caption2) }
             }
             .navigationTitle("作品情報検索").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("閉じる") { dismiss() } }
