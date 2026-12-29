@@ -90,6 +90,7 @@ struct TagEditor: View {
         searchISBN = false
         let force = forceSearch
         forceSearch = false
+        if !force, let work = sourceWork, TagInference.matches(work.title, title), TagInference.sufficient(work) { lookup = false; analyze(work); return }
         sourceWork = nil; fallbackMetadata = nil
         Task {
             defer { lookup = false }
@@ -97,7 +98,7 @@ struct TagEditor: View {
                 candidates = try await TagInference.search(title, alternate: alternate, force: force)
                 if candidates.allSatisfy({ !TagInference.sufficient($0) }), candidates.count == 1, let work = candidates.first {
                     openFallback(work)
-                } else { showCandidates = true }
+                } else if candidates.count == 1, let work = candidates.first, TagInference.sufficient(work) { analyze(work) } else { showCandidates = true }
             } catch {
                 lookupMessage = error.localizedDescription
                 if TagInference.isbn(title) == nil { openFallback(nil) }
@@ -108,7 +109,7 @@ struct TagEditor: View {
         fallbackMetadata = work
         if let work { titleQuery = TagInference.clean(work.title) }
         manual = ""; manualURL = ""; selectedExcerpt = false
-        lookupMessage = "あらすじ未取得。Google検索から概要を選択するか、スクリーンショットを取り込んでください。"
+        lookupMessage = "あらすじ未取得。検索結果から作品紹介ページを開くか、概要を選択してください。"
         if let url = webSearchURL { browserRequest = BrowserRequest(url: url) }
     }
     private func importedWork(_ text: String, source: String, link: String) -> TagInference.Work {
@@ -279,7 +280,7 @@ struct TagEditor: View {
                         do {
                             manual = try await TagInference.extractSynopsis(raw, title: title)
                             manualURL = ""
-                            analyze(importedWork(manual, source: "Webページ（端末内抽出）", link: link))
+                            analyze(importedWork(manual, source: "Wikipedia（CC BY-SA 4.0・端末内要約）", link: link))
                         } catch {
                             lookup = false; lookupMessage = error.localizedDescription
                             manualURL = link; showManual = true
