@@ -1,0 +1,67 @@
+[
+  [
+    "特殊能力",
+    "心を読むことができる超能力者",
+    true
+  ],
+  [
+    "家族",
+    "互いの利益のために家族を装う",
+    true
+  ],
+  [
+    "複数主人公",
+    "本作の主人公たちである一家",
+    true
+  ],
+  [
+    "努力",
+    "dedicates his youth to Math",
+    true
+  ],
+  [
+    "成長",
+    "as they expand their horizons",
+    true
+  ],
+  [
+    "学園",
+    "On the first day of school",
+    true
+  ],
+  [
+    "特殊能力",
+    "数学の能力",
+    false
+  ],
+  [
+    "特殊能力",
+    "心を読むことはない",
+    false
+  ],
+  [
+    "特殊能力",
+    "cannot read minds",
+    false
+  ],
+  [
+    "医療",
+    "患者を治療する",
+    true
+  ],
+  [
+    "推理",
+    "事件の真相を解く",
+    true
+  ],
+  [
+    "転移",
+    "another world where she is transported",
+    true
+  ],
+  [
+    "家族",
+    "友人と会う",
+    false
+  ]
+]

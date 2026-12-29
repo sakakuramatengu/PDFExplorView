@@ -19,22 +19,26 @@ enum FeatureTagBridge {
         "医療": [["患者"],["治療","手術"]],
         "推理": [["事件","謎"],["真相を解","犯人を突き止め"]]
     ]
+    static let additionalCues: [String: [[String]]] = ["特殊能力": [["心を読むこと","心を読む","超能力者","read minds","reads minds","telepath","telekinesis"]],"家族": [["主人公たちである一家","家族を装","家族を演じ","偽装家族","fake family","pretend to be a family","family of protagonists"]],"複数主人公": [["主人公たち","複数の中心人物","multiple protagonists","main protagonists"]],"学生": [["主人公","中心人物","protagonist","main character"],["高校生","中学生","大学生","high school student","college student"]],"学園": [["学校生活","学園生活","高校生活","first day of school","school life","high school"]],"努力": [["努力を重ね","練習を重ね","勉強に励","青春のすべてを","献身","目標に向けて努力","dedicates his youth","dedicates her youth","trains hard","studies tirelessly"]],"成長": [["成長物語","成長していく","自分自身と向き合","視野が広が","視野を広げ","coming of age","expand their horizons","personal growth"]],"友情": [["友情を育","仲間との絆","友人と支え合","form friendships","bonds of friendship"]],"異世界": [["異世界に","別世界に","another world","different world"]],"転移": [["異世界","another world"],["転移","迷い込","transported","summoned into"]],"SF": [["サイエンスフィクション","science fiction","spaceship"]],"宇宙": [["宇宙空間","宇宙船","outer space","spaceship"]],"医療": [["患者","patient"],["治療","手術","treats","surgery"]],"推理": [["事件","謎","murder","mystery"],["真相を解","犯人を突き止め","solves","investigates"]],"バトル": [["敵と戦","魔物を討伐","fights monsters","battles enemies"]],"契約結婚": [["偽装結婚","契約結婚","marriage of convenience","fake marriage"]],"正体隠し": [["正体を隠","素性を隠","身分を偽","secret identity","conceals his identity","conceals her identity"]],"ものづくり": [["道具を作","建物を作","物を作り出","ものづくり","crafts tools","builds houses"]]]
     static func semanticMatch(_ tag: String, text: String) -> Bool {
-        guard let groups = cues[tag] else { return false }
+        let alternatives = [cues[tag], additionalCues[tag]].compactMap { $0 }
+        guard !alternatives.isEmpty else { return false }
         let normalized = TagLexicon.normalize(text)
         let negations = TagLexicon.negatives + ["ことはない", "ことがない", "ことはできない", "ことができない", "ことはできず", "ことはなかった", "わけではない"]
-        return groups.allSatisfy { group in
+        return alternatives.contains { groups in groups.allSatisfy { group in
             group.contains { word in
                 let needle = TagLexicon.normalize(word)
                 var start = normalized.startIndex
                 while start < normalized.endIndex, let range = normalized.range(of: needle, range: start..<normalized.endIndex) {
                     let tail = normalized[range.upperBound...]
+                    let before = normalized[..<range.lowerBound].suffix(24)
+                    if ["not ", "never ", "cannot ", "no "].contains(where: { before.hasSuffix($0) }) { start = range.upperBound; continue }
                     if !negations.contains(where: { tail.hasPrefix($0) }) { return true }
                     start = range.upperBound
                 }
                 return false
             }
-        }
+        } }
     }
     static func candidates(_ text: String, eligible: [String], master: [String: String]) -> Set<String> {
         let dictionary = TagLexicon.candidates(text, eligible: eligible, master: master)

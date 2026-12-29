@@ -108,7 +108,7 @@ struct TagEditor: View {
         fallbackMetadata = work
         if let work { titleQuery = TagInference.clean(work.title) }
         manual = ""; manualURL = ""; selectedExcerpt = false
-        lookupMessage = "あらすじ未取得。Google検索から概要を選択してください。"
+        lookupMessage = "あらすじ未取得。Google検索から概要を選択するか、スクリーンショットを取り込んでください。"
         if let url = webSearchURL { browserRequest = BrowserRequest(url: url) }
     }
     private func importedWork(_ text: String, source: String, link: String) -> TagInference.Work {
@@ -238,7 +238,7 @@ struct TagEditor: View {
             if let url = webSearchURL { Button("Googleで検索（AI概要を含む）") { browserRequest = BrowserRequest(url: url) } }
             Button("クリップボード・直接入力") { manual = ""; manualURL = ""; showManual = true }
             Button("キャンセル", role: .cancel) {}
-        } message: { Text("Googleへ検索作品名を送信します。表示された概要は選択またはコピーして取り込んでください。") }
+        } message: { Text("Googleへ検索作品名を送信します。表示された概要は選択・コピーまたはスクリーンショットで取り込めます。") }
         .sheet(isPresented: $showCandidates, onDismiss: {
             if browserAfterCandidates { browserAfterCandidates = false; openFallback(fallbackMetadata) }
             else if manualAfterCandidates { manualAfterCandidates = false; showManual = true }
