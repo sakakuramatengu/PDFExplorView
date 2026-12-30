@@ -39,6 +39,7 @@ struct TagEditor: View {
     @State private var alternate = false
     @State private var forceSearch = false
     @State private var showDictionary = false
+    @State private var dictionaryReasons: [String: String] = [:]
     @State private var pendingWork: TagInference.Work?
     @State private var showOptions = false
     @State private var showSourceDetails = false
@@ -120,6 +121,7 @@ struct TagEditor: View {
         sourceWork = work
         overview = String(TagInference.tidySynopsis(work.overview).prefix(6500))
         suggested = []; extraTags = []; inferredTags = []; factTags = []
+        dictionaryReasons = [:]
         showDictionary = false; showAddTags = false; showSourceDetails = false
         lookupMessage = ""; lookup = false
         showResult = true
@@ -130,6 +132,8 @@ struct TagEditor: View {
         suggested = Set(result.tags); extraTags = Set(result.additional)
         factTags = TagInference.facts(work, tags: store.tagNames)
         inferredTags = suggested.union(extraTags)
+        let reasons = TagLexicon.candidates(overview, eligible: store.tagNames.filter { inferredTags.contains($0) && !factTags.contains($0) }, master: store.tagMaster)
+        dictionaryReasons = reasons.mapValues { $0.0 }
         showDictionary = true
     }
     @Environment(\.dismiss) private var dismiss
@@ -337,6 +341,13 @@ struct TagEditor: View {
                             }
                         }
 
+                        if let detail = sourceWork?.lookupDetail { DisclosureGroup("取得診断") { Text(detail).font(.caption) } }
+                        DisclosureGroup("判定根拠・詳細") {
+                            ForEach(store.tagNames.filter { dictionaryReasons[$0] != nil }, id: \.self) { tag in
+                                Text(tag + ": " + (dictionaryReasons[tag] ?? "")).font(.caption)
+                            }
+                            Button("判定根拠をコピー") { UIPasteboard.general.string = store.tagNames.compactMap { tag in dictionaryReasons[tag].map { tag + ": " + $0 } }.joined(separator: "\n") }
+                        }
                         DisclosureGroup("不足タグを手動追加", isExpanded: $showAddTags) {
                             TextField("タグ検索", text: $addTagQuery)
                             ForEach(store.tagNames.filter { !inferredTags.contains($0) && (addTagQuery.isEmpty || $0.localizedCaseInsensitiveContains(addTagQuery)) }, id: \.self) { tag in

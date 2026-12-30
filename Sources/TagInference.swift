@@ -99,6 +99,7 @@ enum TagInference {
         var supplementalURL: String? = nil
         var bibliographicDetail: String? = nil
         var editions: [String]? = nil
+        var lookupDetail: String? = nil
     }
     struct Result { let overview: String; let tags: [String]; let method: String; var additional: [String] = [] }
     static func clean(_ title: String) -> String {
@@ -195,36 +196,49 @@ enum TagInference {
         let code = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard code == 200 else { throw failure(source + " HTTP " + String(code)) }
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw failure(source + " 応答形式エラー") }
+        if let error = obj["error"] as? [String: Any] { throw failure(source + ": " + (error["code"] as? String ?? "API error") + " " + (error["info"] as? String ?? "")) }
         return obj
     }
     static func failure(_ message: String) -> NSError {
         NSError(domain: "BookExView", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
     static func wiki(_ title: String, exact: Bool = true) async throws -> [Work] {
-        var url = URLComponents(string: "https://ja.wikipedia.org/w/api.php")!
-        url.queryItems = ["action":"query","generator":"search","gsrsearch":title,"gsrnamespace":"0","gsrlimit":"5","prop":"extracts|info","explaintext":"1","exchars":"12000","inprop":"url","format":"json","formatversion":"2"].map { URLQueryItem(name: $0.key, value: $0.value) }
-        if exact {
-            url.queryItems = url.queryItems?.filter { !["generator","gsrsearch","gsrnamespace","gsrlimit"].contains($0.name) }
-            url.queryItems?.append(contentsOf: [URLQueryItem(name: "titles", value: title), URLQueryItem(name: "redirects", value: "1")])
+        func request(_ params: [String: String]) async throws -> [String: Any] {
+            var url = URLComponents(string: "https://ja.wikipedia.org/w/api.php")!
+            url.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
+            var req = URLRequest(url: url.url!)
+            req.timeoutInterval = 10
+            req.setValue("BookExView/4.0.34 (interactive iOS metadata lookup)", forHTTPHeaderField: "User-Agent")
+            return try await json(req, source: "Wikipedia")
         }
-        var req = URLRequest(url: url.url!)
-        req.timeoutInterval = 10
-        req.setValue("BookExView/4.0.11 (iOS manga reader; interactive metadata lookup)", forHTTPHeaderField: "User-Agent")
-        let obj = try await json(req, source: "Wikipedia")
-        let query = obj["query"] as? [String: Any]
-        let pages = query?["pages"] as? [[String: Any]] ?? []
-        let initial: [Work] = pages.sorted { ($0["index"] as? Int ?? 999) < ($1["index"] as? Int ?? 999) }.compactMap { page in
-            guard let name = page["title"] as? String, let body = page["extract"] as? String, !body.isEmpty, let link = page["fullurl"] as? String else { return nil }
-            guard matches(name, title) else { return nil }
-            return Work(title: name, overview: prioritizedWiki(body), source: "Wikipedia", url: link)
+        var names = [title]
+        if !exact {
+            let obj = try await request(["action":"query","list":"search","srsearch":title,"srnamespace":"0","srlimit":"5","format":"json","formatversion":"2"])
+            let query = obj["query"] as? [String: Any]
+            let rows = query?["search"] as? [[String: Any]] ?? []
+            names = rows.compactMap { $0["title"] as? String }.filter { matches($0, title) }
         }
-        var enriched: [Work] = []
-        for work in initial {
-            let body = (try? await wikiSections(work.title)) ?? ""
-            let best = body.isEmpty ? work.overview : String((work.overview + "\n\n" + body).prefix(6500))
-            enriched.append(Work(title: work.title, overview: best, source: work.source, url: work.url))
+        var result: [Work] = []
+        for name in names.prefix(3) {
+            let obj = try await request(["action":"query","titles":name,"redirects":"1","prop":"extracts|info|pageprops","explaintext":"1","inprop":"url","format":"json","formatversion":"2"])
+            let query = obj["query"] as? [String: Any]
+            let redirects = query?["redirects"] as? [[String: Any]] ?? []
+            let pages = query?["pages"] as? [[String: Any]] ?? []
+            for page in pages {
+                guard let resolved = page["title"] as? String, let link = page["fullurl"] as? String else { continue }
+                if let props = page["pageprops"] as? [String: Any], props["disambiguation"] != nil { continue }
+                let redirected = redirects.contains { ($0["to"] as? String) == resolved }
+                guard matches(resolved, title) || (redirected && matches(name, title)) else { continue }
+                let intro = prioritizedWiki(String((page["extract"] as? String ?? "").prefix(30000)))
+                let body = (try? await wikiSections(resolved)) ?? ""
+                let overview = String((intro + "\n\n" + body).prefix(6500))
+                guard !overview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                var work = Work(title: resolved, overview: overview, source: "Wikipedia", url: link)
+                work.lookupDetail = "Wikipedia: 検索名 " + title + " / ページ名 " + resolved
+                result.append(work)
+            }
         }
-        return enriched
+        return result
     }
     static func wikiSections(_ title: String) async throws -> String {
         func parse(_ params: [String: String]) async throws -> [String: Any] {
@@ -307,13 +321,22 @@ enum TagInference {
             guard !works.isEmpty else { throw failure("国立国会図書館: ISBN一致なし") }
             return works
         }
-        let key = "bookex.metadata.v8." + (alternate ? "ani." : "wiki.") + title
+        let key = "bookex.metadata.v9." + (alternate ? "ani." : "wiki.") + title
         guard !normalized(title).isEmpty else { throw failure("作品名を入力してください。") }
         if !force, let data = UserDefaults.standard.data(forKey: key), let cached = try? JSONDecoder().decode([Work].self, from: data), !cached.isEmpty, cached.contains(where: { sufficient($0) }) { return cached }
         var errors: [String] = []
         var works: [Work] = []
         if !alternate {
-            do { works = try await wiki(title); if works.isEmpty { works = try await wiki(title, exact: false) }; if works.isEmpty { for variant in titleVariants(title).dropFirst().prefix(3) { works = try await wiki(variant); if works.isEmpty { works = try await wiki(variant, exact: false) }; if !works.isEmpty { break } } }; if works.isEmpty { errors.append("Wikipedia: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
+            for variant in titleVariants(title).prefix(4) {
+                for exact in [true, false] {
+                    do {
+                        works = try await wiki(variant, exact: exact)
+                        if !works.isEmpty { break }
+                        errors.append("Wikipedia: " + variant + (exact ? " / 直接取得なし" : " / 検索一致なし"))
+                    } catch { errors.append("Wikipedia: " + variant + " / " + error.localizedDescription) }
+                }
+                if !works.isEmpty { break }
+            }
         }
         if !alternate, !works.isEmpty, works.allSatisfy({ !sufficient($0) }) {
             if let extra = try? await ani(title) {
@@ -456,6 +479,8 @@ enum TagInference {
     static func tidySynopsis(_ text: String) -> String {
         plain(text)
             .replacingOccurrences(of: #"(?m)^[ \t]*(?:目次|Contents|非表示|表示|隠す|[0-9０-９]+(?:[.．][0-9０-９]+)*[ \t]*(?:登場人物|主人公と家族|その他の登場人物|あらすじ|ストーリー|概要|書誌情報|脚注|外部リンク|関連項目|設定|[^。\n]{1,35}))[ \t]*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^[ \t]*[+＋][0-9０-９]+[ \t]*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^[ \t]*(?:Wikipedia|ウィキペディア|出典[:：].*|参考[:：].*|[^\n。！？]{1,35}(?:Web|オンライン|公式サイト))[ \t]*$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\[\s*編集\s*(?:[|｜]\s*ソースを編集\s*)?\]"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?m)^[ \t]*(?:声[ \t]*[-－–：:]|演[ \t]*[-－–：:]|※キャスト|※声優)[^\n]*"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?m)^[ \t]+$"#, with: "", options: .regularExpression)

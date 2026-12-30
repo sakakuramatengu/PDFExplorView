@@ -222,7 +222,7 @@ enum TagLexicon {
         let normalizedPlot = normalize(plot)
         let normalizedOverview = normalize(overview)
         let contexts = normalizedPlot.components(separatedBy: CharacterSet(charactersIn: "。！？\n")).filter { !$0.isEmpty }
-        let protagonistContexts = normalizedOverview.components(separatedBy: CharacterSet(charactersIn: "。！？\n")).filter { sentence in sentence.contains("主人公") && !["主人公の友人","主人公の仲間","主人公の敵","主人公の弟","主人公の妹","主人公の父","主人公の母","主人公の兄","主人公の姉","主人公の同級生"].contains(where: { sentence.contains($0) }) }
+        let protagonistContexts = normalizedOverview.components(separatedBy: CharacterSet(charactersIn: "。！？\n")).filter { sentence in (sentence.contains("主人公") || sentence.range(of: #"^(?:[^。！？]{0,80}?(?:高校生|中学生|大学生|少年|青年|少女|女子高生|男子高校生)[・、][^。！？]{1,20}(?:が|は)|[^。！？]{0,35}(?:が主人公|を主人公とする))"#, options: .regularExpression) != nil) && !["主人公の友人","主人公の仲間","主人公の敵","主人公の弟","主人公の妹","主人公の父","主人公の母","主人公の兄","主人公の姉","主人公の同級生"].contains(where: { sentence.contains($0) }) }
         let eligibleSet = Set(eligible)
         var scores: [String: Int] = [:]
         var reasons: [String: String] = [:]
@@ -236,9 +236,13 @@ enum TagLexicon {
             if basic.contains(tag) { words.append(tag) }
             let attribute = master[tag] == "主人公の属性"
             let hits = attribute ? matchesNormalized(protagonistContexts.joined(separator: "\n"), words: words) : matchesNormalized(normalizedPlot, words: words)
+            if tag == "学生", let context = protagonistContexts.first(where: { !matches($0, words: ["高校生","中学生","大学生","女子高生","男子高校生"]).isEmpty }) { add(tag, 3, String(context.prefix(120))) }
+            if tag == "復讐" && !protagonistContexts.contains(where: { !matches($0, words: words).isEmpty }) { continue }
+            if tag == "最強", let context = contexts.first(where: { !matches($0, words: ["どんな敵も一撃","あらゆる敵を一撃","敵を一撃で倒してしま","敵なしの強さ"]).isEmpty }) { add(tag, 2, String(context.prefix(120))) }
             if let first = hits.first {
                 let strong = direct.contains(tag) || (attribute && first.contains("主人公")) || ["無双","ギャグ","家族","魔法","チート"].contains(tag)
-                add(tag, strong ? 3 : 2, first)
+                let evidence = (attribute ? protagonistContexts : contexts).first { !matches($0, words: [first]).isEmpty } ?? first
+                add(tag, strong ? 3 : 2, first + " / " + String(evidence.prefix(150)))
             }
         }
         for (tag, score, groups) in rules {

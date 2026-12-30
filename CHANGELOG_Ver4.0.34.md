@@ -1,0 +1,2 @@
+# Ver4.0.34 Build 75
+Wikipedia: remove invalid exchars=12000, separate title search and single-page extract, handle API errors, redirects and disambiguation, log query/resolved title, invalidate metadata cache namespace. Dictionary 1647 -> 1883 phrases across 147 tags, explicit protagonist patterns and evidence disclosure, citation marker cleanup. Phrase-level fixtures 3/3; native integration pending. Google selection, AI freeze, Bundle ID, min OS and build.yml unchanged.
