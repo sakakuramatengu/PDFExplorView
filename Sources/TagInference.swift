@@ -116,11 +116,35 @@ enum TagInference {
         let parts = value.components(separatedBy: CharacterSet(charactersIn: "～〜~―—"))
         return parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? value
     }
+    static func titleVariants(_ title: String) -> [String] {
+        let value = clean(title)
+        var result = [value]
+        // Only split explicit Latin / Japanese aliases, not arbitrary mixed-script titles.
+        let pattern = #"^([A-Za-z][A-Za-z0-9 .!?'×&:+-]{2,})\s+[（(]?([ァ-ヺー・]{3,})[）)]?$"#
+        if let re = try? NSRegularExpression(pattern: pattern),
+           let match = re.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
+           let a = Range(match.range(at: 1), in: value), let b = Range(match.range(at: 2), in: value) {
+            result.append(String(value[a]).trimmingCharacters(in: .whitespaces))
+            result.append(String(value[b]))
+        }
+        let reverse = #"^([ァ-ヺー・]{3,})\s+[（(]?([A-Za-z][A-Za-z0-9 .!?'×&:+-]{2,})[）)]?$"#
+        if let re = try? NSRegularExpression(pattern: reverse),
+           let match = re.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
+           let a = Range(match.range(at: 1), in: value), let b = Range(match.range(at: 2), in: value) {
+            result.append(String(value[a]))
+            result.append(String(value[b]).trimmingCharacters(in: .whitespaces))
+        }
+        let main = mainTitle(value)
+        if main != value && normalized(main).count >= 5 { result.append(main) }
+        var seen = Set<String>()
+        return result.filter { !$0.isEmpty && seen.insert(normalized($0)).inserted }
+    }
     static func matches(_ name: String, _ title: String) -> Bool {
         let a = normalized(name), b = normalized(title)
         if !a.isEmpty && a == b { return true }
         let x = normalized(mainTitle(name)), y = normalized(mainTitle(title))
-        return x.count >= 5 && x == y
+        if x.count >= 5 && x == y { return true }
+        return titleVariants(title).dropFirst().contains { normalized($0) == a } || titleVariants(name).dropFirst().contains { normalized($0) == b }
     }
     static func clearCache() {
         let d = UserDefaults.standard
@@ -197,7 +221,7 @@ enum TagInference {
         var enriched: [Work] = []
         for work in initial {
             let body = (try? await wikiSections(work.title)) ?? ""
-            let best = body.isEmpty ? work.overview : String((body + "\n" + work.overview).prefix(6500))
+            let best = body.isEmpty ? work.overview : String((work.overview + "\n\n" + body).prefix(6500))
             enriched.append(Work(title: work.title, overview: best, source: work.source, url: work.url))
         }
         return enriched
@@ -226,19 +250,20 @@ enum TagInference {
             guard let index = row["index"] as? String else { continue }
             let result = try await parse(["action":"parse","page":title,"section":index,"prop":"text","format":"json","formatversion":"2","redirects":"1"])
             let html = result["text"] as? String ?? ""
-            let cleaned = tidySynopsis(html.replacingOccurrences(of: #"(?is)<(script|style|table|sup)\b[^>]*>.*?</\1>"#, with: "", options: .regularExpression).replacingOccurrences(of: #"(?i)</(p|li|dd|h[1-6])>"#, with: "\n", options: .regularExpression))
+            let withoutTOC = html.replacingOccurrences(of: #"(?is)<(?:div|nav)\b[^>]*(?:id=["']toc["']|class=["'][^"']*\b(?:toc|mw-table-of-contents)\b[^"']*["'])[^>]*>.*?</(?:div|nav)>"#, with: "", options: .regularExpression)
+            let cleaned = tidySynopsis(withoutTOC.replacingOccurrences(of: #"(?is)<(script|style|table|sup)\b[^>]*>.*?</\1>"#, with: "", options: .regularExpression).replacingOccurrences(of: #"(?i)</(p|li|dd|h[1-6])>"#, with: "\n", options: .regularExpression))
             if !cleaned.isEmpty { parts.append(String(cleaned.prefix(3200))) }
             if parts.joined().count >= 5500 { break }
         }
         return String(parts.joined(separator: "\n").prefix(5500))
     }
     static func sufficient(_ work: Work) -> Bool {
-        let body = plain(work.overview)
         if work.source == "国立国会図書館" { return false }
-        if work.source.contains("Wikipedia") && !work.source.contains("AniList") {
-            return body.count >= 350 && ["あらすじ","ストーリー","物語","登場人物"].contains { body.contains($0) } && ["主人公","少年","少女","旅","世界","戦","出会","暮ら","目指"].contains { body.contains($0) }
-        }
-        return body.count >= 120
+        let body = tidySynopsis(work.overview)
+        let sentences = body.components(separatedBy: CharacterSet(charactersIn: "。！？.!?\n"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count >= 25 }
+        let narrative = sentences.joined()
+        return narrative.count >= 120 && sentences.count >= 2
     }
     static func prioritizedWiki(_ body: String) -> String {
         let lines = body.components(separatedBy: "\n")
@@ -254,7 +279,7 @@ enum TagInference {
             if section == 1 { plot.append(line) }
             if section == 2 { characters.append(line) }
         }
-        return [String(plot.joined(separator: "\n").prefix(3000)), String(characters.joined(separator: "\n").prefix(1500)), String(intro.joined(separator: "\n").prefix(1000))].filter { !$0.isEmpty }.joined(separator: "\n")
+        return [String(plot.joined(separator: "\n").prefix(3000)), String(intro.joined(separator: "\n").prefix(1500)), String(characters.joined(separator: "\n").prefix(1500))].filter { !$0.isEmpty }.joined(separator: "\n")
     }
     static func ani(_ title: String) async throws -> [Work] {
         var req = URLRequest(url: URL(string: "https://graphql.anilist.co")!)
@@ -282,13 +307,13 @@ enum TagInference {
             guard !works.isEmpty else { throw failure("国立国会図書館: ISBN一致なし") }
             return works
         }
-        let key = "bookex.metadata.v7." + (alternate ? "ani." : "wiki.") + title
+        let key = "bookex.metadata.v8." + (alternate ? "ani." : "wiki.") + title
         guard !normalized(title).isEmpty else { throw failure("作品名を入力してください。") }
         if !force, let data = UserDefaults.standard.data(forKey: key), let cached = try? JSONDecoder().decode([Work].self, from: data), !cached.isEmpty, cached.contains(where: { sufficient($0) }) { return cached }
         var errors: [String] = []
         var works: [Work] = []
         if !alternate {
-            do { works = try await wiki(title); if works.isEmpty { works = try await wiki(title, exact: false) }; if works.isEmpty && mainTitle(title) != title { works = try await wiki(mainTitle(title), exact: false) }; if works.isEmpty { errors.append("Wikipedia: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
+            do { works = try await wiki(title); if works.isEmpty { works = try await wiki(title, exact: false) }; if works.isEmpty { for variant in titleVariants(title).dropFirst().prefix(3) { works = try await wiki(variant); if works.isEmpty { works = try await wiki(variant, exact: false) }; if !works.isEmpty { break } } }; if works.isEmpty { errors.append("Wikipedia: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
         }
         if !alternate, !works.isEmpty, works.allSatisfy({ !sufficient($0) }) {
             if let extra = try? await ani(title) {
@@ -303,10 +328,10 @@ enum TagInference {
             }
         }
         if works.isEmpty {
-            do { works = try await ani(title); if works.isEmpty && mainTitle(title) != title { works = try await ani(mainTitle(title)) }; if works.isEmpty { errors.append("AniList: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
+            do { works = try await ani(title); if works.isEmpty { for variant in titleVariants(title).dropFirst().prefix(3) { works = try await ani(variant); if !works.isEmpty { break } } }; if works.isEmpty { errors.append("AniList: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
         }
         if works.isEmpty {
-            do { works = try await ndl(title); if works.isEmpty && mainTitle(title) != title { works = try await ndl(mainTitle(title)) }; if works.isEmpty { errors.append("国立国会図書館: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
+            do { works = try await ndl(title); if works.isEmpty { for variant in titleVariants(title).dropFirst().prefix(3) { works = try await ndl(variant); if !works.isEmpty { break } } }; if works.isEmpty { errors.append("国立国会図書館: 作品名一致なし") } } catch { errors.append(error.localizedDescription) }
         }
         guard !works.isEmpty else { throw failure((errors + ["作品情報が見つかりません。"]).joined(separator: "\n")) }
         if !works.contains(where: { $0.source == "国立国会図書館" }), let data = try? JSONEncoder().encode(works) {
@@ -430,6 +455,7 @@ enum TagInference {
     // Keep source text separate from generated interpretations.
     static func tidySynopsis(_ text: String) -> String {
         plain(text)
+            .replacingOccurrences(of: #"(?m)^[ \t]*(?:目次|Contents|非表示|表示|隠す|[0-9０-９]+(?:[.．][0-9０-９]+)*[ \t]*(?:登場人物|主人公と家族|その他の登場人物|あらすじ|ストーリー|概要|書誌情報|脚注|外部リンク|関連項目|設定|[^。\n]{1,35}))[ \t]*$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\[\s*編集\s*(?:[|｜]\s*ソースを編集\s*)?\]"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?m)^[ \t]*(?:声[ \t]*[-－–：:]|演[ \t]*[-－–：:]|※キャスト|※声優)[^\n]*"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?m)^[ \t]+$"#, with: "", options: .regularExpression)

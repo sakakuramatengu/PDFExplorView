@@ -4,8 +4,6 @@ import UIKit
 struct TagEditor: View {
     @ObservedObject var store: FolderStore
     let path: String?
-    @State private var isbnQuery = ""
-    @State private var searchISBN = false
     @State private var browserURL: URL?
     @State private var browserRequest: BrowserRequest?
     @State private var browserAfterCandidates = false
@@ -85,9 +83,8 @@ struct TagEditor: View {
     }
     private func searchWork() {
         lookup = true; lookupMessage = ""; analysisProgress = ""
-        let title = searchISBN ? (TagInference.isbn(isbnQuery) ?? "") : TagInference.clean(titleQuery)
-        if !searchISBN { titleQuery = title }
-        searchISBN = false
+        let title = TagInference.clean(titleQuery)
+        titleQuery = title
         let force = forceSearch
         forceSearch = false
         if !force, let work = sourceWork, TagInference.matches(work.title, title), TagInference.sufficient(work) { lookup = false; analyze(work); return }
@@ -165,10 +162,7 @@ struct TagEditor: View {
                 }
                 Section("作品情報") {
                     TextField("作品名", text: $titleQuery)
-                    TextField("ISBN（10桁または13桁）", text: $isbnQuery).keyboardType(.asciiCapable).autocorrectionDisabled()
-                    Button("ISBNで検索する") { searchISBN = true; alternate = false; if skipWarning { searchWork() } else { networkWarning = true } }.disabled(lookup || TagInference.isbn(isbnQuery) == nil)
-                    if !isbnQuery.isEmpty && TagInference.isbn(isbnQuery) == nil { Text("ISBNの桁数・チェック数字を確認してください。").font(.caption).foregroundStyle(.secondary) }
-                    Button { searchISBN = false; alternate = false; if skipWarning { searchWork() } else { networkWarning = true } } label: {
+                    Button { alternate = false; if skipWarning { searchWork() } else { networkWarning = true } } label: {
                         Label("作品情報を自動取得", systemImage: "book").frame(maxWidth: .infinity)
                     }.buttonStyle(.borderedProminent).disabled(lookup || titleQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button { showManualMethods = true } label: {
@@ -230,9 +224,9 @@ struct TagEditor: View {
         .confirmationDialog("作品情報をネットから取得しますか？", isPresented: $networkWarning, titleVisibility: .visible) {
             Button("取得する") { searchWork() }
             Button("取得する・次回から確認しない") { skipWarning = true; searchWork() }
-            Button("キャンセル", role: .cancel) { forceSearch = false; searchISBN = false }
+            Button("キャンセル", role: .cancel) { forceSearch = false }
         } message: {
-            Text("検索作品名またはISBNをWikipedia、AniListまたは国立国会図書館に送信します。書籍ファイル、履歴、フォルダパスは送信しません。Google検索は手動で選択した場合のみ開きます。")
+            Text("検索作品名をWikipedia、AniListまたは国立国会図書館に送信します。書籍ファイル、履歴、フォルダパスは送信しません。Google検索は手動で選択した場合のみ開きます。")
         }
         .confirmationDialog("作品情報の取得方法", isPresented: $showManualMethods, titleVisibility: .visible) {
             if let url = webSearchURL { Button("Googleで検索（AI概要を含む）") { browserRequest = BrowserRequest(url: url) } }

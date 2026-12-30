@@ -207,10 +207,22 @@ enum TagLexicon {
         }
     }
     static func candidates(_ overview: String, eligible: [String], master: [String: String]) -> [String: (String, Bool)] {
-        let plot = String((overview.components(separatedBy: "登場人物").first ?? overview).prefix(6500))
-        let paragraphs = overview.components(separatedBy: "\n\n")
+        let lines = overview.components(separatedBy: "\n")
+        var narrative: [String] = []
+        var characterSection = false
+        for line in lines {
+            let heading = line.trimmingCharacters(in: CharacterSet(charactersIn: "= \t"))
+            if ["登場人物", "キャラクター", "主要登場人物"].contains(heading) { characterSection = true; continue }
+            if ["あらすじ", "ストーリー", "物語", "概要"].contains(heading) { characterSection = false; continue }
+            if !characterSection { narrative.append(line) }
+        }
+        let primary = narrative.joined(separator: "\n")
+        let plot = String((primary.count >= 120 ? primary : overview).prefix(6500))
+        
         let normalizedPlot = normalize(plot)
         let normalizedOverview = normalize(overview)
+        let contexts = normalizedPlot.components(separatedBy: CharacterSet(charactersIn: "。！？\n")).filter { !$0.isEmpty }
+        let protagonistContexts = normalizedOverview.components(separatedBy: CharacterSet(charactersIn: "。！？\n")).filter { sentence in sentence.contains("主人公") && !["主人公の友人","主人公の仲間","主人公の敵","主人公の弟","主人公の妹","主人公の父","主人公の母","主人公の兄","主人公の姉","主人公の同級生"].contains(where: { sentence.contains($0) }) }
         let eligibleSet = Set(eligible)
         var scores: [String: Int] = [:]
         var reasons: [String: String] = [:]
@@ -223,19 +235,23 @@ enum TagLexicon {
             var words = hints[tag] ?? [tag]
             if basic.contains(tag) { words.append(tag) }
             let attribute = master[tag] == "主人公の属性"
-            let hits = matchesNormalized(attribute ? normalizedOverview : normalizedPlot, words: words)
+            let hits = attribute ? matchesNormalized(protagonistContexts.joined(separator: "\n"), words: words) : matchesNormalized(normalizedPlot, words: words)
             if let first = hits.first {
-                add(tag, direct.contains(tag) || (attribute && first.contains("主人公")) ? 3 : 2, first)
+                let strong = direct.contains(tag) || (attribute && first.contains("主人公")) || ["無双","ギャグ","家族","魔法","チート"].contains(tag)
+                add(tag, strong ? 3 : 2, first)
             }
         }
         for (tag, score, groups) in rules {
-            let hits = groups.map { matchesNormalized(normalizedPlot, words: $0).first }
-            if hits.allSatisfy({ $0 != nil }) { add(tag, score, hits.compactMap { $0 }.joined(separator: " + ")) }
+            if tag == "学生" || tag == "冒険者" || tag == "最強" { continue }
+            for context in contexts {
+                let hits = groups.map { matchesNormalized(context, words: $0).first }
+                if hits.allSatisfy({ $0 != nil }) { add(tag, score, hits.compactMap { $0 }.joined(separator: " + ")); break }
+            }
         }
-        for paragraph in paragraphs where paragraph.contains("主人公") && !paragraph.contains("主人公の友人") && !paragraph.contains("主人公の仲間") {
+        for paragraph in protagonistContexts {
             let block = String(paragraph.prefix(500))
-            let male = matches(block, words: ["少年","青年","男性","彼は","彼の"])
-            let female = matches(block, words: ["少女","女性","彼女は","彼女の"])
+            let male = matches(block, words: ["主人公の少年","主人公の青年","主人公の男性","主人公は少年","主人公は青年","主人公は男性","男性主人公"])
+            let female = matches(block, words: ["主人公の少女","主人公の女性","主人公は少女","主人公は女性","女性主人公"])
             if let first = male.first, female.isEmpty { add("男性主人公", 2, "主人公の記述 / " + first) }
             if let first = female.first, male.isEmpty { add("女性主人公", 2, "主人公の記述 / " + first) }
         }
