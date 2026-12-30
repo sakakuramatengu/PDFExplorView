@@ -17,49 +17,92 @@ struct WorkWebBrowser: View {
         guard let url = currentURL, url.scheme == "https", let host = url.host?.lowercased() else { return false }
         return ["www.google.com", "google.com", "www.google.co.jp", "google.co.jp"].contains(host) && url.path == "/search"
     }
-    private func selectOverview(automatic: Bool = false) {
-        guard isGoogleSearch, !loading, let url = currentURL, web.url == url else { return }
-        // Local selection only. No network requests, hidden text, or automatic import.
+    @MainActor
+    private func selectOverview(automatic: Bool = false) async -> Bool {
+        guard !Task.isCancelled, isGoogleSearch, !loading, let url = currentURL, web.url == url else { return false }
+        // Select locally rendered text only; never fetch, expand, scroll or import automatically.
         let script = #"""
         (() => {
           const sel = window.getSelection();
-          if (!sel) return false;
-          if (!sel.isCollapsed) return true;
+          if (!sel) return 'unavailable';
+          if (!sel.isCollapsed && sel.toString().trim().length) return 'existing';
           const visible = e => {
-            const s = getComputedStyle(e);
-            return e.getClientRects().length > 0 && s.visibility === 'visible' &&
-              s.display !== 'none' && s.userSelect !== 'none' && !e.closest('[hidden],[aria-hidden="true"]');
+            if (!e || !e.getClientRects().length || e.closest('[hidden],[aria-hidden="true"]')) return false;
+            for (let n = e; n; n = n.parentElement) {
+              const s = getComputedStyle(n);
+              if (s.display === 'none' || s.visibility !== 'visible' || s.opacity === '0' || s.userSelect === 'none') return false;
+            }
+            return true;
           };
-          const label = /^(AI による概要|AIによる概要|AI Overview|AI Overviews)$/i;
+          const label = /^(AI\s*による概要|AI Overview[s]?)$/i;
+          const boundary = /関連する質問|他の人はこちらも検索|People also ask|Related searches|検索結果をさらに表示|Search results/;
           const headings = Array.from(document.querySelectorAll('h1,h2,h3,[role="heading"],span,div'))
             .filter(e => e.childElementCount <= 2 && visible(e) && label.test(e.innerText.trim()));
           for (const heading of headings) {
-            let node = heading.parentElement;
-            for (let depth = 0; node && depth < 7; depth++, node = node.parentElement) {
+            let best = null;
+            let bestLength = 0;
+            for (let node = heading.parentElement, depth = 0; node && depth < 8; depth++, node = node.parentElement) {
               if (node.matches('body,main,[role="main"],#search,#rso')) break;
               if (!visible(node)) continue;
               const text = node.innerText.trim();
-              if (text.length < 100 || text.length > 5000) continue;
-              if (/関連する質問|他の人はこちらも検索|People also ask|Related searches/.test(text)) break;
-              if (node.querySelectorAll('h3').length > 1) break;
-              const range = document.createRange();
-              range.selectNodeContents(node);
-              sel.removeAllRanges();
-              sel.addRange(range);
-              return !sel.isCollapsed;
+              if (text.length > 5000 || boundary.test(text)) break;
+              if (text.length < 100) continue;
+              // Avoid containers with a second search-result title/link heading.
+              if (Array.from(node.querySelectorAll('h3')).some(h => visible(h) && h.closest('a') && !heading.contains(h))) break;
+              if (text.length > bestLength) { best = node; bestLength = text.length; }
             }
+            if (!best) continue;
+            const walker = document.createTreeWalker(best, NodeFilter.SHOW_TEXT);
+            const nodes = [];
+            while (walker.nextNode()) {
+              const t = walker.currentNode;
+              const e = t.parentElement;
+              if (!t.nodeValue.trim() || !visible(e) || heading.contains(e) ||
+                  e.closest('button,[role="button"],script,style,nav,input,textarea')) continue;
+              nodes.push(t);
+            }
+            if (!nodes.length) continue;
+            const range = document.createRange();
+            range.setStart(nodes[0], 0);
+            const last = nodes[nodes.length - 1];
+            range.setEnd(last, last.length);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            const chosen = sel.toString().trim();
+            if (!sel.isCollapsed && chosen.length >= 80 && chosen.length <= 5000 && !boundary.test(chosen)) return 'selected';
+            sel.removeAllRanges();
           }
-          return false;
+          return 'not-ready';
         })()
         """#
-        web.evaluateJavaScript(script) { result, error in
-            guard web.url == url else { return }
-            if error == nil, (result as? Bool) == true {
+        do {
+            let result = try await web.evaluateJavaScript(script) as? String
+            guard !Task.isCancelled, web.url == url, currentURL == url else { return false }
+            if result == "selected" {
                 message = "概要を選択しました。範囲を確認して取り込んでください。"
-            } else if !automatic {
-                message = "概要を選択できませんでした。表示後に再試行するか、手動で選択してください。"
+                return true
             }
+            if result == "existing" {
+                message = "選択中の文章を確認して取り込んでください。"
+                return true
+            }
+        } catch {
+            guard !Task.isCancelled, web.url == url else { return false }
         }
+        if !automatic { message = "概要を選択できませんでした。表示後に再試行するか、手動で選択してください。" }
+        return false
+    }
+    @MainActor
+    private func prepareOverviewSelection() async {
+        guard isGoogleSearch, let url = currentURL else { return }
+        // Bounded local DOM checks, cancelled on navigation or view dismissal.
+        for delay in [0.4, 0.8, 1.2, 1.6, 2.0, 2.0, 2.0] {
+            do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
+            guard !Task.isCancelled, currentURL == url, web.url == url else { return }
+            if await selectOverview(automatic: true) { return }
+        }
+        guard !Task.isCancelled, currentURL == url, web.url == url else { return }
+        if message.isEmpty { message = "自動選択できない場合は「概要を選択」または手動選択をお試しください。" }
     }
     private func importSelection() {
         web.evaluateJavaScript("window.getSelection().toString()") { result, _ in
@@ -110,14 +153,14 @@ struct WorkWebBrowser: View {
                 if !message.isEmpty { Text(message).font(.caption) }
                 HStack {
                     if isGoogleSearch {
-                        Button("概要を選択") { selectOverview() }.buttonStyle(.bordered).disabled(loading)
+                        Button("概要を選択") { Task { _ = await selectOverview() } }.buttonStyle(.bordered).disabled(loading)
                     }
                     Button("選択した文章を取り込む") { importSelection() }.buttonStyle(.borderedProminent).disabled(loading)
                 }
                 if canImportPage { Button("このページの概要を取り込む") { importPage() }.buttonStyle(.borderedProminent).disabled(loading); Text("Wikipedia / CC BY-SA 4.0・抜粋").font(.caption2) }
             }
-            .onChange(of: currentURL) { _ in
-                if isGoogleSearch { selectOverview(automatic: true) }
+            .task(id: currentURL) {
+                await prepareOverviewSelection()
             }
             .navigationTitle("作品情報検索").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("閉じる") { dismiss() } }

@@ -1,0 +1,2 @@
+# Ver4.0.35 Build 76
+Google overview local range selection: bounded retries over 10 seconds after navigation, stop on existing selection or success, cancel on URL change/dismissal, choose a bounded visible overview container, verify actual selection length. Manual retry and manual import retained. No automated navigation, scrolling, expansion or import. Native WebKit behavior requires device verification. Dictionary, metadata lookup, bundle ID, minimum OS and build.yml unchanged.
