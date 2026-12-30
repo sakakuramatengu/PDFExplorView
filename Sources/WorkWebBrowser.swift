@@ -16,7 +16,7 @@ struct WorkWebBrowser: View {
     private func importSelection() {
         web.evaluateJavaScript("window.getSelection().toString()") { result, _ in
             let excerpt = (result as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !excerpt.isEmpty else { message = "あらすじを長押しして選択してください。"; return }
+            guard !excerpt.isEmpty else { message = "概要の文章を長押しして範囲を選択するか、コピー後にクリップボードのボタンを押してください。"; return }
             onImport(web.url?.absoluteString ?? startURL.absoluteString, String(excerpt.prefix(5000)), true)
         }
     }
@@ -55,10 +55,12 @@ struct WorkWebBrowser: View {
                     Button { web.goForward() } label: { Image(systemName: "chevron.right") }
                     Spacer()
                     if let url = currentURL { Link(destination: url) { Image(systemName: "safari") } }
-                    Menu { Button("コピーした文章を貼り付ける") { onImport(web.url?.absoluteString ?? startURL.absoluteString, "", true) } } label: { Image(systemName: "ellipsis.circle") }
+                    Button { onImport(web.url?.absoluteString ?? startURL.absoluteString, "", true) } label: {
+                        Image(systemName: "doc.on.clipboard")
+                    }.accessibilityLabel("コピーした文章を貼り付ける")
                 }.padding(.horizontal)
                 if !message.isEmpty { Text(message).font(.caption) }
-                Button("選択した文章を取り込む") { importSelection() }.buttonStyle(.borderedProminent)
+                Button("選択した文章を取り込む") { importSelection() }.buttonStyle(.borderedProminent).disabled(loading)
                 if canImportPage { Button("このページの概要を取り込む") { importPage() }.buttonStyle(.borderedProminent).disabled(loading); Text("Wikipedia / CC BY-SA 4.0・抜粋").font(.caption2) }
             }
             .navigationTitle("作品情報検索").navigationBarTitleDisplayMode(.inline)
